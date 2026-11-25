@@ -12,7 +12,7 @@
 -- BEGIN/COMMIT; any error rolls everything back):
 --
 --   psql "$PROD_DATABASE_URL" -1 -v ON_ERROR_STOP=1 -v keep='<shop slug>' \
---     -v skip='<session_id>,<session_id>' -f scripts/trim-shop-1-sessions.sql
+--     -v skip='<session_id>,<session_id>' -f scripts/ops/trim-shop-1-sessions.sql
 --
 -- `skip` lists session_id values (the S-prefixed codes) to leave alone. Pass
 -- an empty string to skip nothing.

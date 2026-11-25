@@ -4,6 +4,12 @@ Everything here was **found by reading and running `main` on 2026-11-25** while 
 says where it lives and how to confirm it. None is a launch blocker on its own; several are good first pull requests
 (marked 🟢). When you fix one, delete its entry in the same PR.
 
+## Urgent
+
+| # | Issue | Detail |
+|---|---|---|
+| 0 | **A production database dump is committed to the repository**: `mprnt-prod-before-erase.dump` (171 KB, added in `987f57c`), reachable from `main`'s history. | It is a `pg_dump` taken before erasing shops 2–3, so it likely holds real partner, session and payment data. Removing the file is not enough — it stays in git history and in every clone. Decide with the maintainer: rotate anything sensitive it contains, then purge it from history (`git filter-repo`) and force-push under an agreed plan. Until then, **do not give the intern a clone** without deciding this. Add `*.dump` to `.gitignore` so it cannot happen again. |
+
 ## Bugs
 
 | # | Issue | Evidence | Suggested fix |
@@ -28,7 +34,7 @@ says where it lives and how to confirm it. None is a launch blocker on its own; 
 
 | # | Issue | Detail |
 |---|---|---|
-| 10 | Two migration systems side by side | Numbered SQL (live) and legacy `node-pg-migrate` TypeScript files. `npm run migrate:up` fails on a normally-built database. See [database.md](./database.md#read-this-first-two-migration-systems). **Confirm with the maintainer which one production's `pgmigrations` table, if any, recorded** before ever moving or deleting the legacy files. |
+| 10 | Two baselines for the original tables | `scripts/db/init-db.sql` vs the TypeScript `node-pg-migrate` files; both are followed by the numbered SQL. `npm run migrate:up` fails on a database built from `init-db.sql`. See [database.md](./database.md#read-this-first-two-baselines-one-live-sequence). **Confirm with the maintainer which one production used (its `pgmigrations` table, if any)** before moving or deleting either. |
 | 11 | Unused tables: `analytics_events`, legacy `payments` | Created by the baseline, never read or written by the code. |
 | 12 | Migration `009` is not repeatable (unguarded `CREATE TRIGGER`) | Re-running `--all` on an existing database fails at 009. |
 
@@ -36,9 +42,9 @@ says where it lives and how to confirm it. None is a launch blocker on its own; 
 
 | # | Issue | Detail |
 |---|---|---|
-| 13 🟢 | **`npm run lint` reports 143 errors** (plus 77 warnings) on `main`: ~104 in `src/` (mostly `@typescript-eslint/no-unsafe-assignment` / `no-unsafe-member-access` from untyped `pg` results), 18 in `scripts/`, 11 in `migrations/`, 10 in `tests/`. | The pre-commit hook runs `eslint --fix` on **staged files only**, so a commit that touches an affected file is blocked until that file is clean. Fix a file at a time (add row types to `db.query<Row>(…)`), or decide as a team to downgrade the `no-unsafe-*` rules to warnings for `src/` the way `tests/` already does. `npm run typecheck` and all 366 tests pass. |
+| 13 🟢 | **`npm run lint` reports 107 errors** (plus 70 warnings) on `main` (it was 143 before the print-window work cleaned up part of `src/`): mostly `@typescript-eslint/no-unsafe-assignment` / `no-unsafe-member-access` from untyped `pg` results, plus some in `scripts/` and `migrations/`. | The pre-commit hook runs `eslint --fix` on **staged files only**, so a commit that touches an affected file is blocked until that file is clean. Fix a file at a time (add row types to `db.query<Row>(…)`), or decide as a team to downgrade the `no-unsafe-*` rules to warnings for `src/` the way `tests/` already does. `npm run typecheck` and all tests pass. |
 | 14 🟢 | **No CI.** There is no `.github/` on `main`, so nothing runs typecheck, lint, tests or `npm audit` on a pull request. | A workflow running `npm ci && npm run typecheck && npm test` needs no database (tests use a fake). |
-| 15 | No integration tests against a real Postgres (the `scripts/qa/*` scenario runners and `scripts/db/*-guards.sql` exist and pass — billing 55/55, onboarding 35/35, guards 33+4 on 2026-11-25 — but are run by hand) | All route/service tests use the scripted fake in `tests/helpers/fakeDb.ts`. Money and migration behaviour is covered by `scripts/db/*-guards.sql` and `scripts/qa/*` run by hand against a local database. |
+| 15 | Real-Postgres tests exist but are opt-in: `tests/integration/printDeadline.integration.test.ts` runs only with `TEST_DATABASE_URL` set (database name must contain `test`), so it is skipped in `npm test` and there is no CI to run it. The `scripts/qa/*` runners are also manual. (Also: **`npm test` needs a `.env`** — `cp .env.example .env` first — or `tests/services/razorpayOrderTags.test.ts` fails with "Razorpay API credentials not configured".) No integration tests against a real Postgres otherwise (the `scripts/qa/*` scenario runners and `scripts/db/*-guards.sql` exist and pass — billing 55/55, onboarding 35/35, guards 33+4 on 2026-11-25 — but are run by hand) | All route/service tests use the scripted fake in `tests/helpers/fakeDb.ts`. Money and migration behaviour is covered by `scripts/db/*-guards.sql` and `scripts/qa/*` run by hand against a local database. |
 
 ## Product gaps (not bugs)
 
@@ -46,6 +52,7 @@ says where it lives and how to confirm it. None is a launch blocker on its own; 
 - No payouts: revenue split is *recorded*; settling with partners happens outside the system.
 - No automatic refund when a job fails permanently, and no partial refunds.
 - No MFA for super admins; no impersonation ("view as shop"); no retention policy for session/job rows.
+- Payout **settlement** is not automated: shops' bank/UPI details are stored (encrypted), but no money is sent to them.
 - Business models 2B and 3 are recorded but have no automation and cannot be onboarded yet.
 - The admin dashboard cannot cancel a job (see #3).
 

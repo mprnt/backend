@@ -27,6 +27,8 @@ Open `.env` and set **one** value so printers can enroll (any text works locally
 PRINTER_PROVISIONING_TOKEN=local-dev-token
 ```
 
+Optionally set `PAYOUT_ENCRYPTION_KEY` (`openssl rand -base64 32`) if you want to try saving a shop's bank account number; everything else works without it.
+
 Leave the Razorpay values as the placeholders: a key id that does not start with `rzp_` turns on **mock payments**.
 Every other variable is explained in [../reference/environment-variables.md](../reference/environment-variables.md).
 
@@ -52,7 +54,7 @@ npm run migrate:sql -- --all
 
 This applies `migrations/006…024` in order. It refuses to touch a non-local database unless you add `--yes` — leave that flag alone.
 It is for a **new** database only; to apply one new migration later, run `npm run migrate:sql -- 025_something.sql`.
-Why there are two migration systems: [../reference/database.md](../reference/database.md#read-this-first-two-migration-systems).
+Why there are two baselines: [../reference/database.md](../reference/database.md#read-this-first-two-baselines-one-live-sequence).
 
 ## 4. Run the API
 
@@ -115,7 +117,7 @@ To fill the database with realistic partners to look at: `npx ts-node scripts/se
 ## 7. Tests, typecheck, lint
 
 ```bash
-npm test               # 25 suites, 366 tests, no database needed (a fake stands in for Postgres)
+npm test               # 32 suites, 403 tests, no database needed (a fake stands in for Postgres) — needs the .env from step 1
 npm run typecheck
 npm run lint           # known to report errors on main — see known-issues #13
 ```

@@ -73,11 +73,21 @@ Pull model: printers claim their own work. `POST /queue/poll`:
 
 If the Pi restarts mid-print, its next poll returns **the same job** again with a fresh URL (resume, not a new job).
 
+### The print window (deadline)
+
+At payment capture the job gets a **fixed deadline**, `print_deadline_at = paid_at + PRINT_WINDOW_MINUTES` (default 15). Nothing renews it. Retries are allowed *within* the window; **at or after the deadline the job fails for good** — it is never requeued or handed to a printer again, and it stays `paid` so it shows in *Needs attention* for a one-click refund. A printer reporting on a job past its deadline gets the job failed first and its report is not applied; an expiry report *before* the deadline is refused without changing the job. The reaper also expires overdue jobs, and the customer's screen is told over WebSocket.
+
+To avoid taking money for something that cannot print, **`POST /sessions` is refused with `503 PRINTER_OFFLINE`** when no printer at that kiosk has sent a heartbeat within `PRINTER_HEARTBEAT_TIMEOUT_SECONDS` (`PRINTER_HEARTBEAT_REQUIRED`, on by default). The customer never reaches payment.
+
+### Attempts, holders and stale reports
+
+Every claim is recorded in `print_attempts` (one row per attempt). A printer may only update a job **it currently holds**. A *former* holder of a finished job gets the same idempotent answer every time, with `printerReleased: true`. A report for an **earlier attempt** is refused with `STALE_ATTEMPT` so it can never change the current one. `printedPages` only moves forward; `null` means unknown. Repeated identical failure reports are handled idempotently.
+
 ### Failure handling
 
 | What happened | Result |
 |---|---|
-| Pi reports `failed` with `errorCode` and retries remain | job back to `queued`, `retry_count + 1`; another printer (or the same) can take it |
+| Pi reports `failed` with `errorCode`, retries remain **and the print window is still open** | job back to `queued`, `retry_count + 1`; another printer (or the same) can take it |
 | Pi reports `failed`, retries exhausted (3) | `failed` permanently → refund candidate |
 | Pi goes silent; lease expires | the reaper (every 30 s) requeues it, or fails it once retries are used up |
 | Printer stops heartbeating (180 s) | printer marked `offline`; it stops being offered jobs; recovers on its next heartbeat |
@@ -86,6 +96,14 @@ If the Pi restarts mid-print, its next poll returns **the same job** again with 
 ### Printer states
 
 `online`, `busy`, `offline`, `error`, `maintenance` (set by heartbeat; `offline` also set by the reaper).
+
+## Physical outcome: what actually came out
+
+The job's `status` records what the *system* believes. What physically came out of the printer is kept **separately** (migration 026) because CUPS cannot prove it: a CUPS success does not prove output, and a CUPS failure does not prove none came out.
+
+- The **printer** may only attach *evidence* for an attempt — `POST /queue/jobs/:jobId/evidence` — which is append-only and never changes the outcome.
+- Only an **operator** (super admin) can record the outcome, **once**, after the job is final: `POST /admin/print-jobs/:jobId/physical-outcome` with `outcome` (`printed` | `partial` | `blank` | `not_printed`), `verifiedPages` (pages counted across all copies, or 0 — always a fact, never inferred), `method` (e.g. "physical inspection"), `reason` (≥ 10 characters), and `attemptFindings` — one entry per attempt (`never_submitted`, `cups_completed_printed`, `cups_completed_partial`, `cups_completed_blank`, `cups_failed`, `unknown`). The operator must account for every attempt.
+- Until recorded the outcome is `unknown`. Use it to decide a refund: a job the system calls `completed` that printed blank is a refund; one the system called `failed` that actually printed is not.
 
 ## Realtime to the customer
 

@@ -50,7 +50,11 @@ so any listed id unlocked someone's documents and payments. Now every customer r
 - Money and history tables are protected by constraints/triggers as well as code (frozen billing rows, one refund per job, append-only price and split terms).
 - Logging: Winston; request bodies are not logged. Don't add logging of tokens, keys, presigned URLs or document names.
 
-## Secrets
+## Secrets and the security review
+
+Detailed threat modelling lives in [../security/](../security/): [attack-surface.md](../security/attack-surface.md), [threat-model.md](../security/threat-model.md), [security-checklist.md](../security/security-checklist.md) and [secrets.md](../security/secrets.md). Read them before changing anything on the auth, payment or storage path.
+
+Shop **bank account numbers** are encrypted at rest with `PAYOUT_ENCRYPTION_KEY` (AES-256-GCM, `src/utils/payoutCrypto.ts`); only the last four digits are returned by the API. Back the key up and never log it.
 
 Never commit real secrets. `.env` is git-ignored; `.env.example` holds placeholders only. Generate real values with `openssl rand -base64 48`.
 In production they live in the hosting dashboard. The Pi stores its key in `/etc/mprnt/printer.env` (mode 0640) — see the

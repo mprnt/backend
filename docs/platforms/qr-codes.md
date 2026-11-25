@@ -18,18 +18,24 @@ sit behind it and whichever free one claims the job prints it. Create a QR point
 
 The app uses the code when it calls `POST /sessions {kioskId}`. A code that does not exist (`404 Kiosk not found`) or a kiosk whose status
 is not `active` (`400 Kiosk is currently …`) makes session creation fail — the customer sees an error, not the wrong shop. A code that exists
-but belongs to **another building** silently sends jobs to that building's printers; that is why the generator prints
-the partner and place on every card.
+but belongs to **another building** silently sends jobs to that building's printers; that is why the generator names every file
+after the partner, place and code.
 
 ## Generating codes
 
-The tool is `scripts/qr/generate-qr-codes.ts`. It writes two files per point:
+The tool is `scripts/qr/generate-qr-codes.ts`. It produces the **printed QR stand** — the MPRNT artwork with the point's own QR in the middle.
+Everything except the QR is fixed, so every stand looks identical. Two files per point:
 
-- `<partner>-<point>-<code>.svg` — a **labelled printable card** (420×560): "SCAN TO PRINT", the QR, the place name,
-  the partner, the location and the short code. Print and stick this up.
-- `<partner>-<point>-<code>.png` — the bare QR, for embedding elsewhere.
+- `<partner>-<point>-<code>.svg` — the stand as vector, for any print size.
+- `<partner>-<point>-<code>.png` — the stand at print size: **8 × 12 in at 300 dpi** (2400 × 3600 px).
 
-The QR uses error-correction level **H** (survives ~30 % damage) because these get taped up and scuffed.
+The QR uses error-correction level **H** (survives ~30 % damage) because stands get scuffed and photographed. The artwork lives in
+`scripts/qr/qr-stand/` (`qr-stand.ts`, `mprnt-logo.ts`) and is a **copy of the design the super-admin onboarding screen uses** — if the
+dashboard's stand design changes, update this copy so printed stands and on-screen ones match.
+
+> **The stand shows only the QR.** It no longer carries the partner, place or code as text (earlier versions printed a labelled card). The
+> **file name** carries partner, place and code, and the list the script prints for each point repeats them with the URL it encodes. Match the
+> file to its point **before it goes up**, and never rename the files — a stand on the wrong wall sends customers' jobs to another building.
 
 ### From a database (local, or any DB you can reach)
 
@@ -62,11 +68,11 @@ does not exist.
 2. `--base` is the environment's customer-app URL (not localhost, not a preview deployment).
 3. Scan one generated PNG with a phone and confirm the app opens **and** shows the right shop's pricing
    (`GET /public/pricing?kioskId=<code>` returns that shop's rates).
-4. Print the SVG at 100 %; keep the quiet margin around the code.
+4. Print at 100 % (the PNG is exactly 8 × 12 in at 300 dpi); keep the quiet margin around the code.
 5. Never reuse a code for a different physical location — create a new point instead.
 
 ## Related
 
 - The root-level `generate-qr.js` that older notes mention was removed; this script replaces it.
-- Stand / enclosure artwork is not part of this repository on `main`.
+- The stand artwork is in `scripts/qr/qr-stand/`; the physical enclosure design is not in this repository.
 - Where the code is read by the app: [customer-qr-app.md](./customer-qr-app.md).

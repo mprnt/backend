@@ -3,17 +3,20 @@
 PostgreSQL 16, accessed with raw SQL through `pg` (`src/config/database.ts` → `db.query`, `db.transaction`). There is
 no ORM. This page is the map; the schema itself is in `migrations/`.
 
-## Read this first: two migration systems
+## Read this first: two baselines, one live sequence
 
-`migrations/` contains **two kinds of file**, and only one is how the schema evolves:
+`migrations/` contains **two kinds of file**:
 
-| Files | System | Status |
+| Files | How they run | Role |
 |---|---|---|
-| `006_…sql` … `024_…sql` (numbered, plain SQL) | applied **by hand**, one at a time: `npm run migrate:sql -- <file>` | **This is the live system.** Add new changes here. |
-| `1726999999001_…ts` … `…011_…ts` (TypeScript) | `node-pg-migrate` (`npm run migrate:up`) | **Legacy.** The original scaffold from the first week; it builds the same early tables *without* `IF NOT EXISTS` and also seeds sample data. |
+| `006_…sql` … `NNN_…sql` (numbered, plain SQL) | by hand, one at a time: `npm run migrate:sql -- <file>` | **The live sequence.** Every change since the first week is here. Add new ones here. |
+| `1726999999001_…ts` … `…011_…ts` (TypeScript, `node-pg-migrate`: `npm run migrate:up`) | by the migrator | One of **two ways to create the original tables** (kiosks, sessions, documents, jobs, payments, analytics, daily_stats, admin_users, audit_logs); they also seed sample data. |
 
-**Do not run `npm run migrate:up` against a database built the normal way** — it tries to create tables that exist and
-fails. And do not mix: a database comes from *either* path.
+`scripts/db/init-db.sql` is the other way to create the same original tables, and is what `docker-compose.yml` runs on first start.
+**A database comes from exactly one baseline** — `init-db.sql` *or* the TypeScript migrations — **and then the numbered SQL files, in order.**
+(The real-database integration test in `tests/integration/` describes its schema as "migrations/*.ts, then *.sql in order".)
+Do not run `npm run migrate:up` on a database built from `init-db.sql`: it tries to create tables that exist and fails.
+Which baseline production used is not recorded in the repo — see [known-issues #10](./known-issues.md).
 
 ### Building a new local database (verified path)
 
@@ -23,7 +26,7 @@ npm run migrate:sql -- --all            # applies 006 … 024 in order (refuses 
 ```
 
 `scripts/db/init-db.sql` is the baseline for the original tables (kiosks, sessions, documents, jobs, payments, analytics,
-daily_stats, admin_users, audit_logs). `006`–`024` then bring it to the current schema. `--all` is for **new** databases only:
+daily_stats, admin_users, audit_logs). `006`–`026` then bring it to the current schema. `--all` is for **new** databases only:
 most files are repeatable (`IF NOT EXISTS`) but not all (009 creates a trigger unguarded), so never use it to "catch up"
 an existing database — apply just the new numbered file.
 
@@ -65,6 +68,8 @@ so a future change cannot quietly loosen it.
 | 022 | `model1_billing` | `billing_plan_terms`, `partner_contracts`, `billing_charges` (frozen by triggers) |
 | 023 | `audit_append_only` | triggers refuse UPDATE / DELETE / TRUNCATE on `audit_logs` |
 | 024 | `partner_onboarding` | business identity on `organizations`, `partner_onboarding_drafts`, `partner_documents` |
+| 025 | `shop_payout_details` | bank/UPI columns on `organizations` (account number encrypted, last 4 in clear), and who last set contact/payout details (`platform` or `shop`) |
+| 026 | `print_deadline_expiry` | `print_jobs.print_deadline_at` (fixed at payment), `print_attempts` (one row per claim), `print_physical_evidence`, and physical-outcome columns on `print_queue` |
 
 ## Tables, grouped
 
@@ -81,6 +86,7 @@ so a future change cannot quietly loosen it.
 | | `printers` | enrolled Pis: key hash, capabilities, `status`, `last_heartbeat`, `revoked_at`, `is_station` |
 | | `print_queue` | one row per queued job: status, lease, `retry_count`/`max_retries` (3) |
 | | `printer_heartbeats` | heartbeat history incl. paper/ink levels |
+| | `print_attempts`, `print_physical_evidence` | every assignment of a job to a printer, and the append-only CUPS evidence for each attempt |
 | **Tenancy & admin** | `organizations` | partners (shops): name, slug, `timezone`, `status`, `business_model`, business identity |
 | | `admin_users` | staff; `organization_id` is NULL for super admins; lockout and `must_change_password` |
 | | `admin_refresh_tokens` | hashed, rotating refresh tokens |

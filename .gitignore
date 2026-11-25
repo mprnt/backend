@@ -46,3 +46,4 @@ uploads/
 qr-*.png
 qr-*.svg
 qr-codes/
+*.dump

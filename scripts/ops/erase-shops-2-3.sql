@@ -13,7 +13,7 @@
 --
 --   psql "$PROD_DATABASE_URL" -1 -v ON_ERROR_STOP=1 \
 --     -v keep='<shop 1 slug>' -v shop2='<shop 2 slug>' -v shop3='<shop 3 slug>' \
---     -f scripts/erase-shops-2-3.sql
+--     -f scripts/ops/erase-shops-2-3.sql
 --
 -- Before running: take a pg_dump, and list the stored file paths of the targets'
 -- documents (documents.storage_path, partner_documents.storage_key). SQL cannot

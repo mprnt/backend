@@ -26,11 +26,13 @@ runs from a developer machine pointed at the target database.) Source: `scripts/
 | Area | What | Endpoints (all `/admin/…`) |
 |---|---|---|
 | **Partners** | create, edit, suspend/reactivate, soft-delete a partner (organization) | `POST/GET/PATCH/DELETE /organizations…`, `POST /organizations/:id/status` |
-| **Onboarding wizard** | save a draft as they go, upload GST/agreement documents, complete into a real partner in one transaction | `/onboarding/drafts…`, `/organizations/:id/documents…` — [partner-onboarding.md](../reference/partner-onboarding.md) |
+| **Onboarding wizard** | list and resume drafts, save a draft as they go, upload GST/agreement documents, complete into a real partner in one transaction | `/onboarding/drafts…`, `/organizations/:id/documents…` — [partner-onboarding.md](../reference/partner-onboarding.md) |
 | **Staff** | create shop staff (the only role that can), set role, grant/deny single permissions | `POST /users`, `PUT /users/:id/permissions` |
 | **QR points** | create a kiosk, attach it to a partner | `POST /kiosks`, `POST /organizations/:id/kiosks` |
 | **Printers** | enroll a Pi without curl, rotate its key, revoke it, mark it as an MPrnt station | `POST /printers/enroll`, `…/rotate-key`, `…/revoke`, `PATCH /printers/:printerId` |
-| **Pricing** | publish rates for the platform, a partner, or one QR point (append-only; newest effective row wins) | `GET/POST /pricing/lists` |
+| **Pricing** | publish rates for the platform, a partner, or one QR point (append-only; newest effective row wins). A shop's owner/manager can also set that shop's own rates | `GET/POST /pricing/lists` |
+| **Payout details** | set a shop's bank/UPI on its behalf when the shop has not | `PATCH /organizations/:id/payout` |
+| **Physical outcome** | after a job is final, inspect the printed output and record what actually came out (separate from the job's status) | `GET/POST /print-jobs/:jobId/physical-outcome` |
 | **Revenue share** | set the partner's % (Model 2 · Option A), platform default or per QR point | `GET/POST /revenue-split` |
 | **Billing (Model 1)** | list plans, set a plan, record a hardware sale, mark go-live, mark a charge paid or waived | `/billing/plans`, `/billing/contract(s)`, `/billing/contract/go-live`, `/billing/charges/:id/settle` |
 | **Platform reports** | per-partner comparison, like-for-like period-over-period | `GET /reports/organizations`; the shop endpoints accept `?organizationId=` |

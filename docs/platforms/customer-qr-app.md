@@ -45,7 +45,7 @@ sees here is the number they are charged, because the job re-resolves the same p
 
 **Keep `sessionToken`.** It is the customer's only credential. Every later call sends it as the header
 `X-Session-Token`. The server stores only its SHA-256, so it cannot be recovered; lose it and the session is
-unreachable. Errors: `400` if the kiosk is not `active` ("Kiosk is currently …").
+unreachable. Errors: `404` unknown kiosk; `400` if the kiosk is not `active`; **`503 PRINTER_OFFLINE`** if no printer at that kiosk has sent a recent heartbeat — show the message and let the customer try another kiosk, because they would otherwise pay for something that cannot print.
 
 ### 2. Upload the document
 
@@ -105,6 +105,7 @@ is refused with `409 SESSION_PAID` — a paid job prints regardless, so cancelli
 
 ## Rules the app must respect
 
+- **Print window:** once paid, the job must be printed within **15 minutes of payment** (`PRINT_WINDOW_MINUTES`). If it is not, it fails for good and is flagged for a refund — tell the customer to expect a refund rather than a retry. Job `status: failed` after payment means exactly this or exhausted retries.
 - **15 minutes** from scan to pay (`SESSION_TIMEOUT_MINUTES`), plus a 15-minute grace once an order exists.
   After expiry the uploaded file is deleted (unless a paid job is still unprinted).
 - The server decides the price. The app must display `pricing.totalAmount` from the job response.

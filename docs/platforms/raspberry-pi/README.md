@@ -38,8 +38,13 @@ Super admins can also enroll, rotate and revoke from the dashboard (`POST /admin
 | `POST /queue/heartbeat` | liveness; response includes `pendingJobs` and server time |
 | `POST /queue/poll` | claim the next job, or `data: null` when idle |
 | `POST /queue/jobs/:jobId/status` | report `printing` / `completed` / `failed` / `cancelled` |
+| `POST /queue/jobs/:jobId/evidence` | attach what CUPS reported for one attempt (append-only; never decides the outcome) |
 
 Rate limit for printer calls: 120 / minute, keyed on IP + printer id.
+
+## The print deadline and reporting rules (added with the print window)
+
+Every paid job has a **fixed deadline** (payment + `PRINT_WINDOW_MINUTES`, default 15). At or after it the backend fails the job itself — a report is not applied and the printer is released, so the Pi should stop and drop the job. A Pi may only report on a job **it currently holds**: a former holder gets an idempotent answer with `printerReleased: true`; a report about an *earlier attempt* gets `STALE_ATTEMPT`. The Pi must send **evidence** (`/evidence`) for what CUPS did, but evidence never decides what physically came out — an operator records that. Newer than [INTEGRATION_CONTRACT.md](./INTEGRATION_CONTRACT.md), which describes the original protocol: if they disagree, check `src/services/queueService.ts` and `src/validators/queueValidator.ts`.
 
 ## Which printer gets which job
 

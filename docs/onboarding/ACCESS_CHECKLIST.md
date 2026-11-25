@@ -39,7 +39,7 @@ Grant the **least** that lets them do the job. For a new developer this is norma
 
 ## Questions only the maintainer can answer
 
-- [ ] Which migration system did production's database actually use — the numbered SQL files, the legacy TypeScript ones, or both? (decides whether the legacy files can ever be removed — [known-issues #10](../reference/known-issues.md))
+- [ ] Which baseline did production's database start from — `init-db.sql` or the TypeScript migrations (then the numbered SQL files)? (decides whether either can ever be removed — [known-issues #10](../reference/known-issues.md))
 - [ ] How are migrations run in production today, and by whom? ([deployment.md](../guides/deployment.md))
 - [ ] Is Razorpay in test mode or live right now (`ALLOW_TEST_PAYMENTS`)?
 - [ ] Who is on call when a customer paid and nothing printed?

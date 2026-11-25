@@ -35,7 +35,7 @@ other part of the system talks to.
 | Topic | File |
 |---|---|
 | Every HTTP endpoint, who may call it | [reference/api-endpoints.md](./reference/api-endpoints.md) |
-| Tables, the two migration systems, how to change the schema | [reference/database.md](./reference/database.md) |
+| Tables, the two baselines + numbered migrations, how to change the schema | [reference/database.md](./reference/database.md) |
 | Every environment variable | [reference/environment-variables.md](./reference/environment-variables.md) |
 | Session → job → queue → printer state machines | [reference/print-job-lifecycle.md](./reference/print-job-lifecycle.md) |
 | Razorpay, mock payments, webhooks, refunds | [reference/payments-and-refunds.md](./reference/payments-and-refunds.md) |
@@ -44,6 +44,8 @@ other part of the system talks to.
 | Roles, permissions, tenant isolation | [reference/roles-and-permissions.md](./reference/roles-and-permissions.md) |
 | Timers that run inside the API | [reference/background-jobs.md](./reference/background-jobs.md) |
 | Auth, secrets, rate limits, known gaps | [reference/security.md](./reference/security.md) |
+| Threat model, attack surface, secrets handling, security checklist | [security/](./security/threat-model.md) — [attack-surface](./security/attack-surface.md) · [secrets](./security/secrets.md) · [checklist](./security/security-checklist.md) |
+| Everything not yet resolved (read before picking a task) | [reference/known-issues.md](./reference/known-issues.md) |
 | Admin API detail (staff, reports, pricing, audit) | [reference/admin-api.md](./reference/admin-api.md) |
 
 ## Guides — how to do things
@@ -61,8 +63,8 @@ other part of the system talks to.
 mprnt-backend/
 ├── src/            the API (see platforms/backend-api.md)
 ├── tests/          Jest tests — routes/, services/, jobs/, config/ (no real database needed)
-├── migrations/     SQL schema history: numbered .sql files (+ legacy TypeScript files, see reference/database.md)
-├── scripts/        operational scripts, grouped by purpose (scripts/README.md)
+├── migrations/     SQL schema history: numbered .sql files (+ TypeScript baseline files, see reference/database.md)
+├── scripts/        operational scripts, grouped by purpose (scripts/README.md); scripts/ops = one-off prod cleanups, do not run
 ├── postman/        Postman collection for the customer flow, plus upload fixtures
 ├── docs/           you are here
 ├── Dockerfile · docker-compose.yml · docker-compose.minimal.yml

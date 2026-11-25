@@ -67,7 +67,8 @@ Responses: `{ "status": "success", "data": … }` or `{ "status": "error", "mess
 | POST | `/queue/printers/register` | Printer key | Update capabilities / IP |
 | POST | `/queue/heartbeat` | Printer key | Liveness (every 30 s) |
 | POST | `/queue/poll` | Printer key | Claim the next job (lease + pre-signed URL) or `data: null` |
-| POST | `/queue/jobs/:jobId/status` | Printer key | `printing` / `completed` / `failed` (+`errorCode`) / `cancelled` |
+| POST | `/queue/jobs/:jobId/status` | Printer key | `printing` / `completed` / `failed` (+`errorCode`) / `cancelled`. A job at or past its print deadline is failed first and the report is not applied; a former holder gets an idempotent answer with `printerReleased: true`; an old attempt gets `STALE_ATTEMPT` |
+| POST | `/queue/jobs/:jobId/evidence` | Printer key | Attach what CUPS reported for one attempt. Append-only; **never changes the outcome** |
 
 Printer routes: 120 requests/min keyed on IP + `X-Printer-Id`. Full protocol:
 [../platforms/raspberry-pi/INTEGRATION_CONTRACT.md](../platforms/raspberry-pi/INTEGRATION_CONTRACT.md).
@@ -103,12 +104,16 @@ Printer routes: 120 requests/min keyed on IP + `X-Printer-Id`. Full protocol:
 | POST | `/organizations/:id/kiosks` | Super admin (attach a kiosk) |
 | GET | `/organizations/:id/documents` · `/organizations/:id/documents/:docId/download` | Super admin + `orgs:read` |
 | GET | `/shop` | `reports:read` — the caller's own shop |
+| PUT | `/shop/contact` | `shop:profile:write` (owner) — the shop's own contact details |
+| PUT | `/shop/payout` | `shop:profile:write` (owner) — the shop's own bank account and UPI ID |
+| PUT | `/shop/pricing` | `shop:pricing:write` (owner, manager) — the shop's own per-page rates |
+| PATCH | `/organizations/:id/payout` | Super admin + `orgs:write` — set a shop's bank/UPI on its behalf |
 
 ### Onboarding wizard — Super admin + `orgs:write` (reads: `orgs:read`)
 
 | Method | Path |
 |---|---|
-| POST | `/onboarding/drafts` |
+| GET · POST | `/onboarding/drafts` (GET lists drafts; drafts opened but never filled in are excluded) |
 | GET · PUT | `/onboarding/drafts/:draftId` |
 | POST | `/onboarding/drafts/:draftId/documents` |
 | DELETE | `/onboarding/drafts/:draftId/documents/:docId` |
@@ -160,6 +165,7 @@ Printer routes: 120 requests/min keyed on IP + `X-Printer-Id`. Full protocol:
 | GET | `/billing/plans`, `/billing/contracts` | Super admin |
 | POST | `/billing/plans`, `/billing/contract`, `/billing/contract/go-live`, `/billing/charges/:chargeId/settle` | Super admin + `billing:write` |
 | POST | `/print-jobs/:jobId/refund` | `refunds:issue` (shop: own jobs; super admin: any) |
+| GET · POST | `/print-jobs/:jobId/physical-outcome` | Super admin — read the printer's CUPS evidence, and record what physically came out (see [print-job-lifecycle.md](./print-job-lifecycle.md#physical-outcome-what-actually-came-out)) |
 
 ### Platform-wide session list
 

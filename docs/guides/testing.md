@@ -8,8 +8,8 @@ npm run test:watch
 npm run typecheck                     # tsc --noEmit (src only)
 ```
 
-**Baseline on `main`: 25 suites, 366 tests, all passing — and none needs Postgres, MinIO or Razorpay.** If `npm test` is red on a clean checkout,
-that is a bug in the repo, not in your setup.
+**Baseline on `main`: 32 suites, 403 tests pass (24 more are skipped — the real-database suite below) — and none needs Postgres, MinIO or Razorpay.**
+**You do need a `.env`**: `cp .env.example .env` first, or `razorpayOrderTags.test.ts` fails with "Razorpay API credentials not configured" (it builds a real Razorpay client from the placeholder keys). Any other red on a clean checkout is a bug in the repo.
 
 ## How tests are built here
 
@@ -55,6 +55,15 @@ Helpers in `tests/helpers/http.ts`: `useScriptedDb(rules)`, `sessionRule(token)`
 - **Time:** services that depend on dates take an explicit `now`; tests pass fixed dates (billing runs a whole year this way).
 - **Rate limiters share state** across tests in one file (one IP): e.g. the lead tests rely on the 5-per-15-minutes limit and their order is part of what they check. Keep that in mind when adding to a route test.
 - Don't hide a failing test with `.skip`. Fix it, or delete it and say why in the PR.
+
+## Real-database integration tests (opt-in)
+
+`tests/integration/printDeadline.integration.test.ts` exercises the print deadline, printer release, physical outcome and evidence against a real Postgres. It is **skipped unless `TEST_DATABASE_URL` is set**, and refuses any database whose name does not contain `test`:
+
+```bash
+# schema must be migrated first: a baseline (init-db.sql or migrations/*.ts) then the numbered .sql files
+TEST_DATABASE_URL=postgresql://mprnt_user:mprnt_password@localhost:5432/mprnt_test npx jest tests/integration --coverage=false
+```
 
 ## What the unit tests cannot prove
 

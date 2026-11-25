@@ -26,14 +26,16 @@ Assignable over HTTP: `owner`, `manager`, `viewer` (`ASSIGNABLE_ROLES`). Never `
 | `printers:read` — kiosks and printers | ✅ | ✅ | ✅ | ✅ |
 | `printers:manage` — edit kiosks/printers, revoke a printer | | ✅ | ✅ | ✅ |
 | `jobs:cancel` — *defined; no endpoint checks it yet* | | ✅ | ✅ | ✅ |
+| `shop:pricing:write` — the shop sets **its own** per-page rates | | ✅ | ✅ | ✅ |
 | `staff:read` | | ✅ | ✅ | ✅ |
 | `export:data` — CSV export | | ✅ | ✅ | ✅ |
 | `billing:read` — own Model 1 invoices | | ✅ | ✅ | ✅ |
 | `staff:write` — edit/deactivate/reset/unlock/permissions of own staff | | | ✅ | ✅ |
+| `shop:profile:write` — the shop's own contact details, bank account and UPI ID (where the shop is paid) | | | ✅ | ✅ |
 | `refunds:issue` | | | ✅ | ✅ |
 | `audit:read` — own shop's audit log | | | ✅ | ✅ |
 | `orgs:read`, `orgs:write` — partners, onboarding, documents | | | | ✅ |
-| `pricing:write` | | | | ✅ |
+| `pricing:write` — the **platform's** default rate | | | | ✅ |
 | `split:write` | | | | ✅ |
 | `billing:write` | | | | ✅ |
 | `platform:reports` — cross-partner reports | | | | ✅ |

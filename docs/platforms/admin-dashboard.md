@@ -14,8 +14,8 @@ shop's staff but cannot add a new person.
 | Role | Can do | Cannot do |
 |---|---|---|
 | **viewer** | read reports, sessions, pricing, revenue share, printers | change anything |
-| **manager** | everything a viewer can + manage printers, see staff, export CSV, read billing (also holds `jobs:cancel`, which no endpoint uses yet) | edit staff, issue refunds, read the audit log |
-| **owner** | everything a manager can + edit staff, **issue refunds**, read their own audit log | change pricing, split or billing (platform only) |
+| **manager** | everything a viewer can + manage printers, **set the shop's own rates**, see staff, export CSV, read billing (also holds `jobs:cancel`, which no endpoint uses yet) | edit staff, issue refunds, read the audit log |
+| **owner** | everything a manager can + edit staff, **issue refunds**, edit the shop's **contact, bank and UPI details**, read their own audit log | change the platform default price, revenue split or billing (platform only) |
 
 Roles are presets. A super admin can grant or deny a single permission to one person on top of the role
 (`PUT /admin/users/:id/permissions`); **deny always wins**, and platform-only permissions can never be granted
@@ -47,7 +47,8 @@ Tenant scope comes from the token on every request; a shop admin who passes anot
 | Needs attention | `GET /admin/attention` — paid jobs unprinted for `REFUND_CANDIDATE_MINUTES` etc. | `reports:read` |
 | Sessions / jobs | `GET /admin/reports/sessions`, CSV at `/reports/sessions/export` | `sessions:read` / `export:data` |
 | QR points & printers | `GET /admin/kiosks`, `GET /admin/printers`; `PATCH /admin/kiosks/:id`, `PATCH /admin/printers/:printerId`, `POST …/revoke` | `printers:read` / `printers:manage` |
-| Prices that apply | `GET /admin/pricing`, `/pricing/lists` | `pricing:read` |
+| Prices that apply | `GET /admin/pricing`, `/pricing/lists`; **set the shop's own rates** with `PUT /admin/shop/pricing` | `pricing:read` / `shop:pricing:write` |
+| Contact & payout details | `PUT /admin/shop/contact`, `PUT /admin/shop/payout` (bank account holder, bank, IFSC, account number, UPI ID) | `shop:profile:write` (owner) |
 | Revenue share | `GET /admin/revenue-split`, `/revenue-split/summary` (only for revenue-share partners) | `split:read` |
 | Invoices (Model 1) | `GET /admin/billing/contract` | `billing:read` |
 | Staff | `GET/PATCH/DELETE /admin/users…`, reset password, unlock, permissions | `staff:read` / `staff:write` |
@@ -59,6 +60,10 @@ thumbnails, original filenames, storage keys, download URLs, customer IPs or use
 code, timestamps, kiosk, printer, page count, copies, colour/duplex, amount, payment status, outcome, error message
 and duration. Super admins get no more. A new endpoint cannot leak these by forgetting a filter, because the columns
 are simply not in the SQL.
+
+### Payout details
+
+Model 1 shops are paid into their own bank account or UPI ID, so the platform keeps them on file. A shop can be onboarded without them and add them later — the shop itself, or a super admin on its behalf (`PATCH /admin/organizations/:id/payout`). Every field is optional; a field left out is untouched, a field sent as `null` or empty is cleared. The **full account number is stored encrypted** (`PAYOUT_ENCRYPTION_KEY`) and never returned — the API shows only the last four digits, plus who last set it (`platform` or `shop`) and when. Without the key configured, saving an account number fails with `503 PAYOUT_KEY_MISSING`.
 
 ## Things shop staff ask about
 

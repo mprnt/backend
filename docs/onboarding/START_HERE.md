@@ -43,7 +43,7 @@ Generate a QR card with `scripts/qr/generate-qr-codes.ts` and open the SVG.
 ## Day 3 — the admin side
 
 **Read:** [../platforms/admin-dashboard.md](../platforms/admin-dashboard.md), [../platforms/super-admin.md](../platforms/super-admin.md),
-[../reference/roles-and-permissions.md](../reference/roles-and-permissions.md), [../reference/security.md](../reference/security.md).
+[../reference/roles-and-permissions.md](../reference/roles-and-permissions.md), [../reference/security.md](../reference/security.md) and the deeper [../security/](../security/threat-model.md) set.
 **Do:** create a super admin locally, sign in with curl (it forces a password change — see what `403 PASSWORD_CHANGE_REQUIRED` looks like), seed the four test
 partners (`scripts/seed/seed-test-partners.ts`) and hit `/admin/reports/summary`, `/admin/attention`, `/admin/printers` as the super admin. Open Swagger at `/api-docs`.
 Read `src/routes/admin.ts` top to bottom — notice how every route declares its guard.
@@ -81,7 +81,7 @@ instead of `completed` and watch the job return to `queued`. Skim two or three n
   or anything in `migrations/`, say so in the PR title.
 - **Tests with every behaviour change.** `npm test` must stay green (it needs no database).
 - **Small PRs.** One idea per pull request.
-- **No secrets in git, chat or logs.** Not even test keys. See [security.md](../reference/security.md#secrets).
+- **No secrets in git, chat or logs.** Not even test keys. See [security.md](../reference/security.md#secrets-and-the-security-review).
 - **Lint:** the pre-commit hook lints only the files you stage; many existing files have lint errors that will block a commit that touches them
   ([known-issues #13](../reference/known-issues.md)). Ask before disabling rules; fixing a file you touch is welcome.
 

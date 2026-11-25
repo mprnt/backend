@@ -78,6 +78,14 @@ When `NODE_ENV=production`, `environment.ts` throws at boot unless **all** of th
 | `PRINTER_DOCUMENT_URL_TTL_SECONDS` | 900 | lifetime of the pre-signed download URL |
 | `PRINTER_HEARTBEAT_TIMEOUT_SECONDS` | 180 | silent this long ⇒ offline |
 
+### Print window and payout encryption
+
+| Variable | Default | Notes |
+|---|---|---|
+| `PRINT_WINDOW_MINUTES` | 15 | A paid job must be **printed within this many minutes of payment**; the deadline is fixed on the job at capture. After it, the job fails for good and is flagged for a one-click refund. |
+| `PRINTER_HEARTBEAT_REQUIRED` | `true` | When `true`, `POST /sessions` returns `503 PRINTER_OFFLINE` for a kiosk with no recently-heartbeating printer, so nobody pays for a kiosk that cannot print. `false` is **for testing only** — production must leave it on. |
+| `PAYOUT_ENCRYPTION_KEY` | empty | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts shops' bank account numbers at rest. AES-256-GCM. Unset ⇒ saving a bank account number fails with `503 PAYOUT_KEY_MISSING`. Back it up: losing it makes stored numbers unreadable. |
+
 ### Dashboard thresholds
 
 | Variable | Default | Meaning |

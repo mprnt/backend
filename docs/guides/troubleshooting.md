@@ -70,7 +70,7 @@ More in [ENROLLMENT_AND_CUTOVER.md](../platforms/raspberry-pi/ENROLLMENT_AND_CUT
 | Symptom | Cause | Fix |
 |---|---|---|
 | `column "name" of relation "kiosks" does not exist` (SQLSTATE 42703) | migration 012 not applied | `npm run migrate:sql -- 012_kiosks_name_column.sql` |
-| `relation "x" already exists` from `npm run migrate:up` | that's the legacy TypeScript migrator on a database built the normal way | don't use it — [database.md](../reference/database.md#read-this-first-two-migration-systems) |
+| `relation "x" already exists` from `npm run migrate:up` | that's the TypeScript baseline migrator run on a database built from `init-db.sql` | don't use it — [database.md](../reference/database.md#read-this-first-two-baselines-one-live-sequence) |
 | `Refusing to migrate a remote database without confirmation` | working as intended | confirm the printed target, then add `--yes` |
 | "✓ Migration completed" but nothing changed | it ran against a different database than you meant (e.g. local) | read the `Target database:` line it prints; verify with a `SELECT` |
 | Postgres container exits during first start | an old broken volume or a changed `init-db.sql` | `docker compose down -v` and start again |
