@@ -1,103 +1,80 @@
 # MPrnt Backend
 
-Backend API for the MPrnt kiosk printing system - handling QR-based printing workflow, Raspberry Pi printer integration, payment processing, and admin dashboard.
+The backend API for **MPrnt**, a QR-based print kiosk system: a customer scans a QR code, uploads a document from their
+phone, pays, and a Raspberry Pi connected to a printer prints it. Partners (shops, campuses) run their kiosks from an admin
+dashboard; MPrnt staff run the platform from a super-admin view.
 
-## 🚀 Quick Start
+This repository is the API every other part talks to — the customer QR app, the admin dashboard, the marketing website and the
+Raspberry Pi client are separate codebases.
 
-### Prerequisites
+**📚 Documentation lives in [`docs/`](./docs/README.md). New developer? Open [docs/onboarding/START_HERE.md](./docs/onboarding/START_HERE.md).**
 
-- Node.js 20+
-- PostgreSQL 16+
-- npm 10+
+## Run it in five minutes
 
-### Installation
+Requires Node 22 (`nvm use`), Docker, npm 10+.
 
-1. Clone the repository
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-3. Copy environment file:
-   ```bash
-   cp .env.example .env
-   ```
-
-4. Configure your `.env` file with appropriate values
-
-5. Run in development mode:
-   ```bash
-   npm run dev
-   ```
-
-## 📁 Project Structure
-
-```
-src/
-├── config/          # Configuration files
-├── controllers/     # Request handlers
-├── middleware/      # Express middleware
-├── models/          # Database models
-├── routes/          # API routes
-├── services/        # Business logic
-├── types/           # TypeScript type definitions
-├── utils/           # Utility functions
-├── app.ts           # Express app setup
-└── index.ts         # Server entry point
-
-tests/               # Test files
-scripts/             # Utility scripts
+```bash
+npm install
+cp .env.example .env                    # defaults match docker-compose.yml
+# add any value for PRINTER_PROVISIONING_TOKEN in .env, e.g. local-dev-token
+docker compose up -d postgres minio minio-init
+npm run migrate:sql -- --all            # build the schema on the new local database
+npm run dev                             # http://localhost:3000   ·   Swagger: /api-docs
 ```
 
-## 🛠️ Available Scripts
+Then, in another terminal, prove the whole system works (session → payment → printer → done):
 
-- `npm run dev` - Start development server with hot reload
-- `npm run build` - Build for production
-- `npm start` - Start production server
-- `npm test` - Run tests
-- `npm run lint` - Lint code
-- `npm run format` - Format code with Prettier
+```bash
+scripts/qa/smoke-flow.sh
+```
 
-## 🔧 Technology Stack
+Step-by-step with explanations and common snags: [docs/onboarding/LOCAL_SETUP.md](./docs/onboarding/LOCAL_SETUP.md).
 
-- **Runtime**: Node.js 20+ with TypeScript
-- **Framework**: Express.js
-- **Database**: PostgreSQL
-- **Cache**: in-process (no Redis)
-- **Background jobs**: in-process timers, coordinated with Postgres advisory locks
-- **Storage**: AWS S3 / MinIO
-- **Payment**: Razorpay
-- **WebSocket**: ws
-- **Logging**: Winston
+## Where things are
 
-## 📚 API Documentation
+```
+src/            the API — routes → controllers → services → PostgreSQL     (docs/platforms/backend-api.md)
+tests/          Jest + supertest; a fake database, so no services needed  (docs/guides/testing.md)
+migrations/     numbered SQL schema history                                (docs/reference/database.md)
+scripts/        operational + QA scripts, by purpose                       (scripts/README.md)
+postman/        Postman collection for the customer flow + fixtures
+docs/           everything else
+```
 
-API documentation will be available at `/api/v1/docs` once implemented.
+## Commands
 
-## 🏗️ Architecture
+| | |
+|---|---|
+| `npm run dev` | API with hot reload |
+| `npm test` | all tests with coverage (no database needed) |
+| `npm run typecheck` · `npm run lint` · `npm run format` | static checks (lint is not yet clean on `main` — see [known issues](./docs/reference/known-issues.md)) |
+| `npm run migrate:sql -- <file.sql>` | apply one numbered migration (`--all` for a new local DB) |
+| `npm run create-super-admin -- <email> "<name>"` | create a platform super admin |
+| `npm run build` · `npm start` | production build / run |
 
-See [BACKEND_ARCHITECTURE.md](BACKEND_ARCHITECTURE.md) for detailed architecture documentation.
+## The system at a glance
 
-## 🔐 Security
+| Part | Guide |
+|---|---|
+| Backend API (this repo) | [docs/platforms/backend-api.md](./docs/platforms/backend-api.md) |
+| Customer QR app | [docs/platforms/customer-qr-app.md](./docs/platforms/customer-qr-app.md) |
+| QR codes & printed cards | [docs/platforms/qr-codes.md](./docs/platforms/qr-codes.md) |
+| Shop admin dashboard | [docs/platforms/admin-dashboard.md](./docs/platforms/admin-dashboard.md) |
+| Super admin dashboard | [docs/platforms/super-admin.md](./docs/platforms/super-admin.md) |
+| Marketing website | [docs/platforms/marketing-site.md](./docs/platforms/marketing-site.md) |
+| Raspberry Pi printer client | [docs/platforms/raspberry-pi/README.md](./docs/platforms/raspberry-pi/README.md) |
+| How they fit together | [docs/platforms/README.md](./docs/platforms/README.md) |
 
-- JWT authentication for admin dashboard
-- Rate limiting on all endpoints
-- Helmet.js security headers
-- CORS configuration
-- Input validation with Joi
-- Bcrypt password hashing
+## Technology
 
-## 📝 Development Guide
+Node.js 22 · TypeScript · Express · PostgreSQL 16 (raw SQL, no ORM) · S3 / MinIO · Razorpay · `ws` WebSocket · Joi · Jest.
+No Redis and no separate worker: background jobs are in-process timers coordinated by Postgres advisory locks
+([docs/reference/background-jobs.md](./docs/reference/background-jobs.md)).
 
-See [DEVELOPMENT_GUIDE.md](DEVELOPMENT_GUIDE.md) for development guidelines and best practices.
+## Contributing
 
-## 🤝 Contributing
+Branch → pull request → review; never push straight to `main`. See [CONTRIBUTING.md](./CONTRIBUTING.md).
 
-1. Create a feature branch
-2. Make your changes
-3. Run tests and linting
-4. Submit a pull request
-
-## 📄 License
+## License
 
 MIT

@@ -42,6 +42,7 @@ temp/
 # Uploads
 uploads/
 
-# Generated kiosk QR codes (regenerate with `node generate-qr.js`)
+# Generated kiosk QR codes (regenerate with `npx ts-node scripts/qr/generate-qr-codes.ts`)
 qr-*.png
 qr-*.svg
+qr-codes/
