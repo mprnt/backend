@@ -5,6 +5,7 @@ import { validate } from '../middleware/validate';
 import {
   authenticateAdmin,
   requirePasswordChanged,
+  requireMfaEnrolled,
   requirePermission,
   requireSuperAdmin,
   resolveTenant,
@@ -65,6 +66,8 @@ import {
   markBillingLiveSchema,
   settleChargeSchema,
   chargeParamSchema,
+  mfaVerifySchema,
+  mfaConfirmSchema,
 } from '../validators/adminValidator';
 
 const router = Router();
@@ -99,15 +102,31 @@ const loginRateLimiter = rateLimit({
 router.post('/auth/login', loginRateLimiter, validate(loginSchema), h(c.login.bind(c)));
 router.post('/auth/refresh', validate(refreshSchema), h(c.refresh.bind(c)));
 router.post('/auth/logout', validate(refreshSchema), h(c.logout.bind(c)));
+router.post(
+  '/auth/mfa/verify',
+  loginRateLimiter,
+  validate(mfaVerifySchema),
+  h(c.verifyMfa.bind(c))
+);
 
 // Everything below requires a valid admin token.
 router.use(authenticateAdmin);
 
 router.get('/auth/me', h(c.me.bind(c)));
 router.post('/auth/change-password', validate(changePasswordSchema), h(c.changePassword.bind(c)));
+// Two-factor enrolment stays open to a super admin who has not enrolled yet.
+router.post('/auth/mfa/setup', requireSuperAdmin, h(c.beginMfaSetup.bind(c)));
+router.post(
+  '/auth/mfa/confirm',
+  requireSuperAdmin,
+  validate(mfaConfirmSchema),
+  h(c.confirmMfaSetup.bind(c))
+);
 
-// A temporary password unlocks only the two routes above.
+// A temporary password unlocks only the routes above.
 router.use(requirePasswordChanged);
+// A super admin without two-factor sign-in cannot reach anything below.
+router.use(requireMfaEnrolled);
 
 // ---------------------------------------------------------------------------
 // Organizations — platform scope

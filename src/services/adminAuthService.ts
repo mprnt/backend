@@ -12,6 +12,16 @@ import {
   resolvePermissions,
 } from '../types/admin';
 import logger from '../utils/logger';
+import {
+  base32Encode,
+  decryptWithKey,
+  encryptWithKey,
+  hashRecoveryCode,
+  matchTotp,
+  newRecoveryCodes,
+  newTotpSecret,
+  otpauthUri,
+} from '../utils/totp';
 import { auditService } from './auditService';
 
 interface AdminRow {
@@ -27,7 +37,22 @@ interface AdminRow {
   locked_until: Date | null;
   deleted_at: Date | null;
   org_status: OrganizationStatus | null;
+  /** Super admins: whether a TOTP app is enrolled. */
+  mfa_enabled?: boolean;
 }
+
+/** Outcome of the password step: either tokens, or a request for the TOTP code. */
+export type LoginResult =
+  | { kind: 'mfa_required'; mfaToken: string }
+  | {
+      kind: 'signed_in';
+      tokens: AdminTokenPair;
+      principal: AdminPrincipal;
+      mustChangePassword: boolean;
+    };
+
+const MFA_CHALLENGE_TTL = '5m';
+const MFA_ISSUER = 'MPRNT Platform';
 
 interface AdminLoginRow extends AdminRow {
   is_locked: boolean;
@@ -54,6 +79,8 @@ export interface AccessTokenClaims {
   typ: 'admin_access';
   /** must_change_password at issue time; refresh re-reads it from the database. */
   mcp?: boolean;
+  /** Set by jsonwebtoken at signing; compared with the account's session cutoff. */
+  iat?: number;
 }
 
 export class AdminAuthService {
@@ -75,7 +102,7 @@ export class AdminAuthService {
     password: string;
     ipAddress?: string;
     userAgent?: string;
-  }): Promise<{ tokens: AdminTokenPair; principal: AdminPrincipal; mustChangePassword: boolean }> {
+  }): Promise<LoginResult> {
     const result = await this.database.query<AdminLoginRow>(
       // The lock check is evaluated by Postgres. These columns are
       // `timestamp without time zone`, so reading one into JS interprets it in
@@ -84,6 +111,7 @@ export class AdminAuthService {
       `SELECT au.id, au.email, au.password_hash, au.full_name, au.role, au.organization_id,
               au.is_active, au.must_change_password, au.failed_login_attempts,
               au.locked_until, au.deleted_at, o.status AS org_status,
+              (au.mfa_enabled_at IS NOT NULL) AS mfa_enabled,
               (au.locked_until IS NOT NULL AND au.locked_until > NOW()) AS is_locked
          FROM admin_users au
          LEFT JOIN organizations o ON o.id = au.organization_id
@@ -138,6 +166,12 @@ export class AdminAuthService {
       throw new AppError('This organization is suspended. Contact support.', 403);
     }
 
+    // An enrolled super admin must also present a TOTP code. No tokens are issued
+    // until that second step passes (see completeMfaSignIn).
+    if (row.role === 'super_admin' && row.mfa_enabled) {
+      return { kind: 'mfa_required', mfaToken: this.issueMfaChallenge(row.id) };
+    }
+
     await this.database.query(
       `UPDATE admin_users
           SET failed_login_attempts = 0, locked_until = NULL,
@@ -151,7 +185,12 @@ export class AdminAuthService {
 
     logger.info('Admin signed in', { adminId: row.id, role: row.role, org: row.organization_id });
 
-    return { tokens, principal, mustChangePassword: row.must_change_password };
+    return {
+      kind: 'signed_in',
+      tokens,
+      principal,
+      mustChangePassword: row.must_change_password,
+    };
   }
 
   /**
@@ -214,6 +253,7 @@ export class AdminAuthService {
       permissions: resolvePermissions(row.role, overrides.rows),
       isSuperAdmin: row.role === 'super_admin',
       mustChangePassword: row.must_change_password === true,
+      mfaSetupRequired: row.role === 'super_admin' && row.mfa_enabled !== true,
     };
   }
 
@@ -280,7 +320,8 @@ export class AdminAuthService {
               au.id, au.email, au.password_hash, au.full_name, au.role,
               au.organization_id, au.is_active, au.must_change_password,
               au.failed_login_attempts, au.locked_until, au.deleted_at,
-              o.status AS org_status
+              o.status AS org_status,
+              (au.mfa_enabled_at IS NOT NULL) AS mfa_enabled
          FROM admin_refresh_tokens rt
          JOIN admin_users au ON au.id = rt.admin_user_id
          LEFT JOIN organizations o ON o.id = au.organization_id
@@ -365,6 +406,11 @@ export class AdminAuthService {
         WHERE admin_user_id = $1 AND revoked_at IS NULL`,
       [adminUserId]
     );
+    // Access tokens already issued stay signed, so the account also gets a cutoff:
+    // loadSessionState refuses any token issued before this instant (BE-05).
+    await this.database.query(`UPDATE admin_users SET auth_valid_after = NOW() WHERE id = $1`, [
+      adminUserId,
+    ]);
     return result.rowCount || 0;
   }
 
@@ -400,7 +446,266 @@ export class AdminAuthService {
       permissions: claims.perms || [],
       isSuperAdmin: claims.role === 'super_admin',
       mustChangePassword: claims.mcp === true,
+      issuedAt: typeof claims.iat === 'number' ? claims.iat : undefined,
     };
+  }
+
+  /**
+   * Per-request session gate (BE-05). Runs after the signature check on every
+   * authenticated request and reads the account's current state, so revocation
+   * takes effect immediately rather than at token expiry.
+   *
+   * @returns null when the token must be refused.
+   */
+  async loadSessionState(
+    adminId: string,
+    issuedAt: number
+  ): Promise<{ mfaSetupRequired: boolean } | null> {
+    const result = await this.database.query<{
+      role: AdminRole;
+      mfa_enabled: boolean;
+      revoked_since_issue: boolean;
+    }>(
+      `/* admin_session_gate */
+       SELECT au.role,
+              (au.mfa_enabled_at IS NOT NULL) AS mfa_enabled,
+              (au.auth_valid_after IS NOT NULL
+                AND FLOOR(EXTRACT(EPOCH FROM au.auth_valid_after)) > $2) AS revoked_since_issue
+         FROM admin_users au
+        WHERE au.id = $1 AND au.is_active = true AND au.deleted_at IS NULL`,
+      [adminId, issuedAt]
+    );
+
+    const row = result.rows[0];
+    if (!row || row.revoked_since_issue) return null;
+
+    return { mfaSetupRequired: row.role === 'super_admin' && !row.mfa_enabled };
+  }
+
+  // -------------------------------------------------------------------------
+  // Two-factor sign-in for super admins (SA-01)
+  // -------------------------------------------------------------------------
+
+  /** Proof that the password step passed. Five minutes, and useless on any API route. */
+  private issueMfaChallenge(adminId: string): string {
+    return jwt.sign({ sub: adminId, typ: 'admin_mfa' }, env.jwt.secret, {
+      expiresIn: MFA_CHALLENGE_TTL,
+    } as jwt.SignOptions);
+  }
+
+  /**
+   * Second sign-in step: exchange the challenge and a TOTP code (or a recovery
+   * code) for tokens. Codes are single-use: a counter must move forward, and a
+   * recovery code is removed in the same statement that accepts it.
+   */
+  async completeMfaSignIn(params: {
+    mfaToken: string;
+    code: string;
+    ipAddress?: string;
+    userAgent?: string;
+  }): Promise<{ tokens: AdminTokenPair; principal: AdminPrincipal; mustChangePassword: boolean }> {
+    const expired = new AppError(
+      'Sign-in step expired. Sign in again.',
+      401,
+      'MFA_CHALLENGE_EXPIRED'
+    );
+    const invalid = new AppError('Invalid verification code', 401, 'INVALID_MFA_CODE');
+
+    let subject: string;
+    try {
+      const claims = jwt.verify(params.mfaToken, env.jwt.secret) as {
+        sub?: string;
+        typ?: string;
+      };
+      if (claims.typ !== 'admin_mfa' || !claims.sub) throw expired;
+      subject = claims.sub;
+    } catch {
+      throw expired;
+    }
+
+    const result = await this.database.query<
+      AdminRow & {
+        mfa_secret_enc: string | null;
+        mfa_last_counter: string | null;
+        mfa_failed_attempts: number;
+        mfa_recovery_hashes: string[];
+        is_locked: boolean;
+      }
+    >(
+      `SELECT au.id, au.email, au.password_hash, au.full_name, au.role, au.organization_id,
+              au.is_active, au.must_change_password, au.failed_login_attempts,
+              au.locked_until, au.deleted_at, o.status AS org_status,
+              au.mfa_secret_enc, au.mfa_last_counter, au.mfa_failed_attempts,
+              au.mfa_recovery_hashes, (au.mfa_enabled_at IS NOT NULL) AS mfa_enabled,
+              (au.locked_until IS NOT NULL AND au.locked_until > NOW()) AS is_locked
+         FROM admin_users au
+         LEFT JOIN organizations o ON o.id = au.organization_id
+        WHERE au.id = $1 AND au.deleted_at IS NULL`,
+      [subject]
+    );
+
+    const row = result.rows[0];
+    if (!row || row.role !== 'super_admin' || !row.mfa_enabled) throw expired;
+    if (!row.is_active) throw new AppError('This account has been deactivated', 403);
+    if (row.is_locked) throw invalid;
+
+    const code = params.code.replace(/\s/g, '');
+    let accepted = false;
+
+    if (/^\d{6}$/.test(code)) {
+      const secret = row.mfa_secret_enc
+        ? decryptWithKey(row.mfa_secret_enc, env.security.mfa_encryption_key)
+        : null;
+      const counter = secret ? matchTotp(secret, code, Date.now()) : null;
+      if (counter !== null) {
+        // Only a counter ahead of the last one accepted may pass: a valid code
+        // cannot be replayed inside its window.
+        const claimed = await this.database.query<{ id: string }>(
+          `UPDATE admin_users
+              SET mfa_last_counter = $2::bigint, mfa_failed_attempts = 0
+            WHERE id = $1 AND (mfa_last_counter IS NULL OR mfa_last_counter < $2::bigint)
+            RETURNING id`,
+          [row.id, counter]
+        );
+        accepted = claimed.rows.length > 0;
+      }
+    } else {
+      const used = await this.database.query<{ id: string }>(
+        `UPDATE admin_users
+            SET mfa_recovery_hashes = array_remove(mfa_recovery_hashes, $2::text),
+                mfa_failed_attempts = 0
+          WHERE id = $1 AND $2::text = ANY(mfa_recovery_hashes)
+          RETURNING id`,
+        [row.id, hashRecoveryCode(code)]
+      );
+      accepted = used.rows.length > 0;
+    }
+
+    if (!accepted) {
+      const attempts = (row.mfa_failed_attempts || 0) + 1;
+      const lock = attempts >= MAX_FAILED_ATTEMPTS;
+      await this.database.query(
+        `UPDATE admin_users
+            SET mfa_failed_attempts = $2,
+                locked_until = CASE WHEN $3::boolean THEN NOW() + ($4 || ' minutes')::interval ELSE locked_until END,
+                updated_at = NOW()
+          WHERE id = $1`,
+        [row.id, attempts, lock, String(LOCKOUT_MINUTES)]
+      );
+      await auditService.record({
+        actorId: row.id,
+        actorScope: 'platform',
+        organizationId: null,
+        action: 'admin.mfa_failed',
+        details: { attempts, locked: lock },
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      });
+      throw invalid;
+    }
+
+    await this.database.query(
+      `UPDATE admin_users
+          SET failed_login_attempts = 0, locked_until = NULL,
+              last_login_at = NOW(), last_login_ip = $2, updated_at = NOW()
+        WHERE id = $1`,
+      [row.id, params.ipAddress ?? null]
+    );
+
+    const principal = await this.toPrincipal({ ...row, mfa_enabled: true });
+    const tokens = await this.issueTokens(principal, params.ipAddress, params.userAgent);
+
+    logger.info('Admin signed in with MFA', { adminId: row.id });
+
+    return { tokens, principal, mustChangePassword: row.must_change_password };
+  }
+
+  /**
+   * Start enrolment: generate a secret, store it encrypted, and return it once for
+   * the authenticator app. Enrolment is not active until confirmMfaSetup passes.
+   */
+  async beginMfaSetup(adminId: string): Promise<{ secret: string; otpauthUri: string }> {
+    const result = await this.database.query<{
+      role: AdminRole;
+      email: string;
+      mfa_enabled: boolean;
+    }>(
+      `SELECT role, email, (mfa_enabled_at IS NOT NULL) AS mfa_enabled
+         FROM admin_users WHERE id = $1 AND deleted_at IS NULL AND is_active = true`,
+      [adminId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new AppError('Account not found', 404);
+    if (row.role !== 'super_admin') {
+      throw new AppError('Two-factor sign-in applies to platform accounts only', 403);
+    }
+    if (row.mfa_enabled) {
+      throw new AppError('Two-factor sign-in is already enabled', 409, 'MFA_ALREADY_ENABLED');
+    }
+
+    const secret = newTotpSecret();
+    // Encrypt before writing: with no key configured this throws and stores nothing.
+    const encrypted = encryptWithKey(secret, env.security.mfa_encryption_key);
+
+    await this.database.query(
+      `UPDATE admin_users
+          SET mfa_secret_enc = $2, mfa_last_counter = NULL, updated_at = NOW()
+        WHERE id = $1 AND mfa_enabled_at IS NULL`,
+      [adminId, encrypted]
+    );
+
+    return {
+      secret: base32Encode(secret),
+      otpauthUri: otpauthUri(secret, row.email, MFA_ISSUER),
+    };
+  }
+
+  /**
+   * Finish enrolment: the first correct code proves the app is set up. Returns the
+   * recovery codes exactly once; only their hashes are kept.
+   */
+  async confirmMfaSetup(adminId: string, code: string): Promise<string[]> {
+    const result = await this.database.query<{
+      mfa_secret_enc: string | null;
+      mfa_enabled: boolean;
+    }>(
+      `SELECT mfa_secret_enc, (mfa_enabled_at IS NOT NULL) AS mfa_enabled
+         FROM admin_users WHERE id = $1 AND deleted_at IS NULL`,
+      [adminId]
+    );
+    const row = result.rows[0];
+    if (!row) throw new AppError('Account not found', 404);
+    if (row.mfa_enabled) {
+      throw new AppError('Two-factor sign-in is already enabled', 409, 'MFA_ALREADY_ENABLED');
+    }
+    if (!row.mfa_secret_enc) {
+      throw new AppError('Start two-factor set-up first', 400, 'MFA_SETUP_NOT_STARTED');
+    }
+
+    const secret = decryptWithKey(row.mfa_secret_enc, env.security.mfa_encryption_key);
+    const counter = matchTotp(secret, code.replace(/\s/g, ''), Date.now());
+    if (counter === null) {
+      throw new AppError('Verification code is incorrect', 400, 'INVALID_MFA_CODE');
+    }
+
+    const codes = newRecoveryCodes(8);
+
+    // Guarded on the exact secret read above, so a concurrent restart of set-up
+    // cannot enable a secret the user never confirmed.
+    const enabled = await this.database.query<{ id: string }>(
+      `UPDATE admin_users
+          SET mfa_enabled_at = NOW(), mfa_recovery_hashes = $2::text[],
+              mfa_last_counter = $3::bigint, mfa_failed_attempts = 0, updated_at = NOW()
+        WHERE id = $1 AND mfa_enabled_at IS NULL AND mfa_secret_enc = $4
+        RETURNING id`,
+      [adminId, codes.map(hashRecoveryCode), counter, row.mfa_secret_enc]
+    );
+    if (enabled.rows.length === 0) {
+      throw new AppError('Set-up changed. Start again.', 409, 'MFA_SETUP_CHANGED');
+    }
+
+    logger.info('Admin MFA enabled', { adminId });
+    return codes;
   }
 
   async changePassword(

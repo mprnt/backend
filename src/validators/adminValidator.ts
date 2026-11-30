@@ -23,6 +23,21 @@ export const refreshSchema = Joi.object({
   refreshToken: Joi.string().min(10).max(500).required(),
 });
 
+// A TOTP code is six digits; a recovery code is two groups of five characters.
+// Both are checked again by the service, so this only bounds the input.
+const mfaCode = () => Joi.string().trim().min(6).max(24).required();
+
+export const mfaVerifySchema = Joi.object({
+  mfaToken: Joi.string().min(20).max(2000).required(),
+  code: mfaCode(),
+});
+
+export const mfaConfirmSchema = Joi.object({
+  code: Joi.string()
+    .pattern(/^\d{6}$/)
+    .required(),
+});
+
 export const changePasswordSchema = Joi.object({
   currentPassword: Joi.string().min(1).max(200).required(),
   // Length beats composition rules for real-world strength, and these accounts

@@ -6,9 +6,19 @@ import { Rule, scriptedDb, ScriptedDb } from './fakeDb';
 
 export const sha256 = (v: string) => crypto.createHash('sha256').update(v).digest('hex');
 
+/**
+ * Every authenticated admin request reads the session gate (BE-05). By default it
+ * finds an active, un-revoked, MFA-enrolled account, so route tests stay focused.
+ * A test that needs another state passes its own rule, which is matched first.
+ */
+const SESSION_GATE_DEFAULT: Rule = [
+  '/* admin_session_gate */',
+  [{ role: 'super_admin', mfa_enabled: true, revoked_since_issue: false }],
+];
+
 /** Points the (jest.mock'ed) shared db at a scripted fake. */
 export function useScriptedDb(rules: Rule[]): ScriptedDb {
-  const fake = scriptedDb(rules);
+  const fake = scriptedDb([...rules, SESSION_GATE_DEFAULT]);
   const mocked = db as jest.Mocked<typeof db>;
   mocked.query.mockImplementation(fake.query as never);
   (mocked.getClient as jest.Mock).mockImplementation(fake.getClient);
