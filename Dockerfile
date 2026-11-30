@@ -21,6 +21,10 @@ FROM node:22-alpine
 
 WORKDIR /app
 
+# Fail closed: development-only endpoints and mock payments stay off unless
+# NODE_ENV is explicitly set to development by the operator.
+ENV NODE_ENV=production
+
 # Install dumb-init for proper signal handling
 RUN apk add --no-cache dumb-init
 

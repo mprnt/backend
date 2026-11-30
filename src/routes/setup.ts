@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { db } from '../config/database';
-import env from '../config/environment';
+import env, { allowsDevelopmentEndpoints } from '../config/environment';
 import { AppError } from '../utils/errors';
 import { asyncHandler } from '../utils/asyncHandler';
 import logger from '../utils/logger';
@@ -16,8 +16,8 @@ const router = Router();
  * listing the kiosk selector in the frontend depends on, and must keep working.
  */
 const developmentOnly = (req: Request, _res: Response, next: NextFunction): void => {
-  if (env.node_env === 'production') {
-    logger.warn('Blocked setup endpoint in production', { path: req.path, ip: req.ip });
+  if (!allowsDevelopmentEndpoints(env.node_env)) {
+    logger.warn('Blocked setup endpoint outside development', { path: req.path, ip: req.ip });
     next(new AppError('Not found', 404));
     return;
   }

@@ -15,6 +15,10 @@ import {
   RefundResult,
 } from '../types/payment';
 
+/** Razorpay order ids (`order_…`) and payment ids (`pay_…`), including the local mock forms. */
+const RAZORPAY_ORDER_ID_RE = /^order_[A-Za-z0-9_]{6,64}$/;
+const RAZORPAY_PAYMENT_ID_RE = /^pay_[A-Za-z0-9_]{6,64}$/;
+
 // Extends IPaymentService with simulation methods for local development/testing
 export interface IRazorpayService extends IPaymentService {
   simulatePaymentSuccess(orderId: string): Promise<{ paymentId: string; signature: string }>;
@@ -223,6 +227,13 @@ export class RazorpayService implements IRazorpayService {
   async verifyPayment(params: VerifyPaymentParams): Promise<boolean> {
     const { orderId, paymentId, signature } = params;
 
+    // These values are client input and are placed into an outbound API path
+    // below. Reject anything that is not a Razorpay-shaped identifier before any
+    // request is made (BE-07).
+    if (!RAZORPAY_ORDER_ID_RE.test(orderId) || !RAZORPAY_PAYMENT_ID_RE.test(paymentId)) {
+      throw new AppError('Invalid payment or order identifier', 400, 'INVALID_PAYMENT_ID');
+    }
+
     if (this.isTestKey()) {
       const order = this.getMockOrder(orderId);
       if (!order) {
@@ -240,7 +251,10 @@ export class RazorpayService implements IRazorpayService {
     }
 
     // Fetch payment details to get the actual amount for signature verification
-    const payment = (await this.request('GET', `/payments/${paymentId}`)) as RazorpayPayment;
+    const payment = (await this.request(
+      'GET',
+      `/payments/${encodeURIComponent(paymentId)}`
+    )) as RazorpayPayment;
 
     if (payment.order_id !== orderId) {
       throw new AppError('Payment does not belong to this order', 400);

@@ -34,6 +34,14 @@ interface AdminUserRow extends QueryResultRow {
   deleted_at: Date | null;
 }
 
+/** Higher number = more authority. Used by assertCanManage (BE-01). */
+const ADMIN_ROLE_RANK: Record<AdminRole, number> = {
+  viewer: 1,
+  manager: 2,
+  owner: 3,
+  super_admin: 4,
+};
+
 interface AdminPermissionOverrideRow extends QueryResultRow {
   permission: string;
   effect: 'grant' | 'deny';
@@ -184,6 +192,53 @@ export class AdminUserService {
     }
 
     return this.map(result.rows[0]);
+  }
+
+  /**
+   * Rank check for every action one staff member takes on another (BE-01).
+   *
+   * Without it, an owner (who holds staff:write) could reset, demote, deactivate
+   * or delete another owner of the same shop, and reset returns the temporary
+   * password to the caller — a full takeover of a co-owner's account. Here:
+   *  - super admins are unrestricted (platform scope);
+   *  - a shop principal may act only on users of a strictly lower role;
+   *  - a shop principal may not act on their own account through these routes
+   *    (self password changes go through /auth/change-password);
+   *  - a shop principal may assign only roles strictly below their own, so
+   *    only a super admin can create or promote an owner.
+   */
+  async assertCanManage(
+    actor: { id: string; role: AdminRole; isSuperAdmin: boolean },
+    targetId: string,
+    organizationId: string | null,
+    assignRole?: AdminRole
+  ): Promise<void> {
+    if (actor.isSuperAdmin) return;
+
+    if (targetId === actor.id) {
+      throw new AppError(
+        'You cannot change your own account through this action',
+        403,
+        'SELF_ACTION_REFUSED'
+      );
+    }
+
+    const target = await this.getById(targetId, organizationId);
+    if (ADMIN_ROLE_RANK[target.role] >= ADMIN_ROLE_RANK[actor.role]) {
+      throw new AppError(
+        'You can only manage users with a lower role than your own',
+        403,
+        'INSUFFICIENT_ROLE_RANK'
+      );
+    }
+
+    if (assignRole !== undefined && ADMIN_ROLE_RANK[assignRole] >= ADMIN_ROLE_RANK[actor.role]) {
+      throw new AppError(
+        'You cannot assign a role equal to or higher than your own',
+        403,
+        'INSUFFICIENT_ROLE_RANK'
+      );
+    }
   }
 
   async update(

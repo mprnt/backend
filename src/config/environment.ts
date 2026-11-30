@@ -236,7 +236,17 @@ export function missingProductionSettings(config: Environment): string[] {
   return missing;
 }
 
-if (env.node_env === 'production') {
+/**
+ * Fail closed: development-only endpoints and mock payments are available only
+ * when NODE_ENV is explicitly `development` or `test`. Any other value (including
+ * unset or misspelled, which previously fell through to "not production") is
+ * treated as a deployed environment.
+ */
+export function allowsDevelopmentEndpoints(nodeEnv: string): boolean {
+  return nodeEnv === 'development' || nodeEnv === 'test';
+}
+
+if (!allowsDevelopmentEndpoints(env.node_env)) {
   const missing = missingProductionSettings(env);
   if (missing.length > 0) {
     throw new Error(

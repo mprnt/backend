@@ -431,6 +431,12 @@ class AdminController {
     req: RequestWithBody<Parameters<typeof adminUserService.update>[2]>,
     res: Response
   ): Promise<void> {
+    await adminUserService.assertCanManage(
+      req.admin!,
+      req.params.id,
+      req.tenantId ?? null,
+      req.body.role
+    );
     const user = await adminUserService.update(req.params.id, req.tenantId ?? null, req.body);
 
     await auditService.fromRequest(req, 'admin_user.updated', {
@@ -444,6 +450,7 @@ class AdminController {
   }
 
   async deleteAdmin(req: Request, res: Response): Promise<void> {
+    await adminUserService.assertCanManage(req.admin!, req.params.id, req.tenantId ?? null);
     await adminUserService.softDelete(req.params.id, req.tenantId ?? null, req.admin!.id);
 
     await auditService.fromRequest(req, 'admin_user.deleted', {
@@ -455,6 +462,7 @@ class AdminController {
   }
 
   async resetAdminPassword(req: Request, res: Response): Promise<void> {
+    await adminUserService.assertCanManage(req.admin!, req.params.id, req.tenantId ?? null);
     const temporaryPassword = await adminUserService.resetPassword(
       req.params.id,
       req.tenantId ?? null
@@ -473,6 +481,7 @@ class AdminController {
   }
 
   async unlockAdmin(req: Request, res: Response): Promise<void> {
+    await adminUserService.assertCanManage(req.admin!, req.params.id, req.tenantId ?? null);
     await adminUserService.unlock(req.params.id, req.tenantId ?? null);
     await auditService.fromRequest(req, 'admin_user.unlocked', {
       resourceType: 'admin_user',
@@ -490,6 +499,7 @@ class AdminController {
     req: RequestWithBody<PermissionOverrideBody>,
     res: Response
   ): Promise<void> {
+    await adminUserService.assertCanManage(req.admin!, req.params.id, req.tenantId ?? null);
     await adminUserService.setPermissionOverride({
       adminUserId: req.params.id,
       organizationId: req.tenantId ?? null,
