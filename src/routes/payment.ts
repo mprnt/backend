@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { paymentController } from '../controllers/paymentController';
 import { validate } from '../middleware/validate';
-import env from '../config/environment';
+import env, { allowsDevelopmentEndpoints } from '../config/environment';
 import { AppError } from '../utils/errors';
 import logger from '../utils/logger';
 import { asyncHandler } from '../utils/asyncHandler';
@@ -24,8 +24,11 @@ const router = Router();
  * production. These endpoints exist for local development only.
  */
 const developmentOnly = (req: Request, _res: Response, next: NextFunction): void => {
-  if (env.node_env === 'production') {
-    logger.warn('Blocked mock payment endpoint in production', { path: req.path, ip: req.ip });
+  if (!allowsDevelopmentEndpoints(env.node_env)) {
+    logger.warn('Blocked mock payment endpoint outside development', {
+      path: req.path,
+      ip: req.ip,
+    });
     next(new AppError('Not found', 404));
     return;
   }

@@ -7,6 +7,7 @@ import crypto from 'crypto';
 import { enqueueDocumentProcessing } from '../jobs/documentJobs';
 import { cacheService, CacheKeys } from './cacheService';
 import { PDFParse } from 'pdf-parse';
+import { canonicalDeclaredType, sniffUploadType } from '../utils/fileSignature';
 
 interface UploadDocumentParams {
   sessionId: string;
@@ -75,11 +76,22 @@ export class DocumentService {
       throw new AppError('Document already uploaded for this session', 400);
     }
 
+    // The declared Content-Type is client-chosen. Require the bytes to match it
+    // before storing or parsing anything (BE-10).
+    const sniffed = sniffUploadType(file.buffer);
+    if (!sniffed || sniffed !== canonicalDeclaredType(file.mimetype)) {
+      throw new AppError(
+        'The file content does not match a PDF, PNG or JPEG file.',
+        400,
+        'FILE_CONTENT_MISMATCH'
+      );
+    }
+
     logger.info('Uploading document', {
       sessionId,
       filename: file.originalname,
       size: file.size,
-      mimeType: file.mimetype,
+      mimeType: sniffed,
     });
 
     try {
