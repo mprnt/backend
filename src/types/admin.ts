@@ -144,6 +144,13 @@ export interface AdminPrincipal {
   isSuperAdmin: boolean;
   /** True until the admin replaces a temporary password; most routes answer 403. */
   mustChangePassword?: boolean;
+  /**
+   * Super admins must enrol a TOTP app before any platform work. Read from the
+   * database on every request, so enrolling takes effect without a fresh login.
+   */
+  mfaSetupRequired?: boolean;
+  /** Seconds since epoch when the presented access token was issued. */
+  issuedAt?: number;
 }
 
 export interface Organization {

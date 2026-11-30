@@ -22,9 +22,21 @@ declare global {
 }
 
 /**
- * Verifies the admin access token and attaches the principal.
+ * Verifies the admin access token, then checks the account's current state
+ * (BE-05): a token issued before a revocation, or for a deactivated account, is
+ * refused on the next request. Attaches the principal.
  */
-export const authenticateAdmin = (req: Request, _res: Response, next: NextFunction): void => {
+export const authenticateAdmin = (req: Request, res: Response, next: NextFunction): void => {
+  // The check is async but reports every failure through next(), so the promise
+  // itself never needs handling here.
+  void verifyAdminRequest(req, res, next);
+};
+
+const verifyAdminRequest = async (
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): Promise<void> => {
   try {
     const header = req.headers.authorization;
 
@@ -32,7 +44,18 @@ export const authenticateAdmin = (req: Request, _res: Response, next: NextFuncti
       throw new AppError('Authentication required', 401);
     }
 
-    req.admin = adminAuthService.verifyAccessToken(header.substring(7));
+    const principal = adminAuthService.verifyAccessToken(header.substring(7));
+
+    if (principal.issuedAt === undefined) {
+      throw new AppError('Invalid token', 401);
+    }
+
+    const state = await adminAuthService.loadSessionState(principal.id, principal.issuedAt);
+    if (!state) {
+      throw new AppError('Session expired', 401);
+    }
+
+    req.admin = { ...principal, mfaSetupRequired: state.mfaSetupRequired };
     next();
   } catch (error) {
     next(error);
@@ -100,6 +123,18 @@ export const requirePasswordChanged = (req: Request, _res: Response, next: NextF
         'PASSWORD_CHANGE_REQUIRED'
       )
     );
+    return;
+  }
+  next();
+};
+
+/**
+ * A super admin who has not enrolled two-factor sign-in can reach only the
+ * enrolment routes and sign-out. Mounted after those routes (SA-01).
+ */
+export const requireMfaEnrolled = (req: Request, _res: Response, next: NextFunction): void => {
+  if (req.admin?.mfaSetupRequired) {
+    next(new AppError('Set up two-factor sign-in before continuing', 403, 'MFA_SETUP_REQUIRED'));
     return;
   }
   next();

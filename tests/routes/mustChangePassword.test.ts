@@ -106,8 +106,39 @@ describe('admin with a temporary password (mustChangePassword)', () => {
           },
         ],
       ],
+      // The atomic claim of the presented token (BE-06) wins.
+      ['UPDATE admin_refresh_tokens SET revoked_at = NOW()', [{ id: 't-1' }]],
     ]);
     const { accessToken } = await adminAuthService.refresh('r'.repeat(64));
     expect((jwt.decode(accessToken) as { mcp?: boolean }).mcp).toBe(true);
+  });
+
+  it('a refresh that loses the claim race is refused as reuse (BE-06)', async () => {
+    useScriptedDb([
+      [
+        'FROM admin_refresh_tokens rt',
+        [
+          {
+            token_id: 't-2',
+            admin_user_id: 'admin-2',
+            revoked_at: null,
+            is_expired: false,
+            id: 'admin-2',
+            email: 'owner@example.com',
+            role: 'owner',
+            organization_id: 'org-1',
+            is_active: true,
+            must_change_password: false,
+            deleted_at: null,
+            org_status: 'active',
+          },
+        ],
+      ],
+      // Another request already claimed this token: zero rows back.
+      ['UPDATE admin_refresh_tokens SET revoked_at = NOW()', []],
+    ]);
+    await expect(adminAuthService.refresh('s'.repeat(64))).rejects.toMatchObject({
+      statusCode: 401,
+    });
   });
 });

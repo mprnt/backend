@@ -11,6 +11,7 @@ import {
 import { asyncHandler } from '../utils/asyncHandler';
 import {
   authenticateAdmin,
+  requireMfaEnrolled,
   requirePasswordChanged,
   requireSuperAdmin,
 } from '../middleware/adminAuth';
@@ -84,6 +85,7 @@ router.get(
   '/',
   authenticateAdmin,
   requirePasswordChanged,
+  requireMfaEnrolled,
   requireSuperAdmin,
   validate(listSessionsSchema, 'query'),
   asyncHandler(sessionController.listSessions.bind(sessionController))

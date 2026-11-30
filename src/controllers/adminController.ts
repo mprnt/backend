@@ -20,6 +20,8 @@ import { BusinessModelId } from '../types/businessModels';
 type RequestWithBody<Body> = Request<ParamsDictionary, unknown, Body>;
 type LoginBody = { email: string; password: string };
 type RefreshBody = { refreshToken: string };
+type MfaVerifyBody = { mfaToken: string; code: string };
+type MfaConfirmBody = { code: string };
 type ChangePasswordBody = { currentPassword: string; newPassword: string };
 type CreateAdminBody = Omit<Parameters<typeof adminUserService.create>[0], 'createdBy'>;
 type PermissionOverrideBody = Pick<
@@ -90,12 +92,20 @@ class AdminController {
   async login(req: RequestWithBody<LoginBody>, res: Response): Promise<void> {
     const { email, password } = req.body;
 
-    const { tokens, principal, mustChangePassword } = await adminAuthService.login({
+    const outcome = await adminAuthService.login({
       email,
       password,
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
     });
+
+    if (outcome.kind === 'mfa_required') {
+      // Password accepted; the TOTP code is still needed. No tokens yet.
+      res.json({ status: 'success', data: { mfaRequired: true, mfaToken: outcome.mfaToken } });
+      return;
+    }
+
+    const { tokens, principal, mustChangePassword } = outcome;
 
     await auditService.record({
       actorId: principal.id,
@@ -111,6 +121,7 @@ class AdminController {
       data: {
         ...tokens,
         mustChangePassword,
+        mfaSetupRequired: principal.mfaSetupRequired === true,
         user: {
           id: principal.id,
           email: principal.email,
@@ -120,6 +131,54 @@ class AdminController {
         },
       },
     });
+  }
+
+  /** Second sign-in step for an enrolled super admin: mfaToken + TOTP or recovery code. */
+  async verifyMfa(req: RequestWithBody<MfaVerifyBody>, res: Response): Promise<void> {
+    const { tokens, principal, mustChangePassword } = await adminAuthService.completeMfaSignIn({
+      mfaToken: req.body.mfaToken,
+      code: req.body.code,
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+
+    await auditService.record({
+      actorId: principal.id,
+      actorScope: 'platform',
+      organizationId: principal.organizationId,
+      action: 'admin.login',
+      details: { mfa: true },
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+
+    res.json({
+      status: 'success',
+      data: {
+        ...tokens,
+        mustChangePassword,
+        mfaSetupRequired: false,
+        user: {
+          id: principal.id,
+          email: principal.email,
+          role: principal.role,
+          organizationId: principal.organizationId,
+          permissions: principal.permissions,
+        },
+      },
+    });
+  }
+
+  async beginMfaSetup(req: Request, res: Response): Promise<void> {
+    const setup = await adminAuthService.beginMfaSetup(req.admin!.id);
+    res.json({ status: 'success', data: setup });
+  }
+
+  async confirmMfaSetup(req: RequestWithBody<MfaConfirmBody>, res: Response): Promise<void> {
+    const recoveryCodes = await adminAuthService.confirmMfaSetup(req.admin!.id, req.body.code);
+    await auditService.fromRequest(req, 'admin.mfa_enabled');
+    // Shown once. Losing them is recoverable only by an operator.
+    res.json({ status: 'success', data: { recoveryCodes } });
   }
 
   async refresh(req: RequestWithBody<RefreshBody>, res: Response): Promise<void> {
@@ -156,6 +215,7 @@ class AdminController {
         role: admin.role,
         isSuperAdmin: admin.isSuperAdmin,
         permissions: admin.permissions,
+        mfaSetupRequired: admin.mfaSetupRequired === true,
         organization,
       },
     });
