@@ -104,11 +104,10 @@ export class AdminAuthService {
     const row = result.rows[0];
 
     if ((row as AdminRow & { is_locked: boolean }).is_locked) {
+      // Same answer as a wrong password, so a 423 cannot be used to learn which
+      // addresses are accounts (BE-04). The lock itself still holds and is audited.
       await this.auditFailure(row, 'account_locked', params);
-      throw new AppError(
-        'Account temporarily locked after repeated failed sign-ins. Try again later.',
-        423
-      );
+      throw invalid;
     }
 
     const passwordOk = await bcrypt.compare(params.password, row.password_hash);
@@ -317,13 +316,29 @@ export class AdminAuthService {
       throw new AppError('This organization is suspended', 403);
     }
 
+    // Claim the presented token atomically (BE-06). Two concurrent refreshes with
+    // the same token both pass the revoked_at check above; only one may win this
+    // conditional update. The loser is treated as a replay.
+    const claimed = await this.database.query<{ id: string }>(
+      `UPDATE admin_refresh_tokens SET revoked_at = NOW()
+        WHERE id = $1 AND revoked_at IS NULL
+        RETURNING id`,
+      [row.token_id]
+    );
+    if (claimed.rows.length === 0) {
+      logger.warn('Concurrent refresh token reuse — revoking all sessions', {
+        adminId: row.admin_user_id,
+      });
+      await this.revokeAllForUser(row.admin_user_id);
+      throw new AppError('Invalid refresh token', 401);
+    }
+
     const principal = await this.toPrincipal(row);
     const tokens = await this.issueTokens(principal, ipAddress, userAgent);
 
     await this.database.query(
       `UPDATE admin_refresh_tokens
-          SET revoked_at = NOW(),
-              replaced_by = (SELECT id FROM admin_refresh_tokens
+          SET replaced_by = (SELECT id FROM admin_refresh_tokens
                               WHERE token_hash = $2 ORDER BY created_at DESC LIMIT 1)
         WHERE id = $1`,
       [row.token_id, this.hashToken(tokens.refreshToken)]
