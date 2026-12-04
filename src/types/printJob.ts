@@ -1,7 +1,7 @@
 export type ColorMode = 'bw' | 'color';
 export type PageRange = 'all' | 'custom';
 export type PrintSides = 'single' | 'double';
-export type PaperSize = 'a4' | 'letter';
+export type PaperSize = 'a4' | 'a3' | 'letter';
 export type Orientation = 'portrait' | 'landscape';
 export type PrintJobStatus =
   'pending' | 'queued' | 'printing' | 'completed' | 'failed' | 'cancelled';
@@ -12,7 +12,10 @@ export interface PrintSettings {
   pageRange: PageRange;
   customRange?: string;
   printSides: PrintSides;
-  paperSize: PaperSize;
+  /** Catalogue code such as A4_GLOSSY. Preferred over paperSize when given. */
+  paperType?: string;
+  /** Legacy size-only selection, used when paperType is absent. */
+  paperSize?: PaperSize;
   orientation: Orientation;
 }
 
@@ -46,6 +49,7 @@ export interface PrintJob {
   copies: number;
   orientation: Orientation;
   paperSize: PaperSize;
+  paperType?: string;
   printSides: PrintSides;
 
   // Pricing

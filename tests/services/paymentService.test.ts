@@ -1,10 +1,11 @@
 import crypto from 'crypto';
 import { PaymentService } from '../../src/services/paymentService';
 import { queueService } from '../../src/services/queueService';
+import { refundService } from '../../src/services/refundService';
 import env from '../../src/config/environment';
 import { AppError } from '../../src/middleware/errorHandler';
 import { IPaymentService } from '../../src/types/payment';
-import { scriptedDb, ScriptedDb } from '../helpers/fakeDb';
+import { scriptedDb, ScriptedDb, Rule } from '../helpers/fakeDb';
 
 jest.mock('../../src/config/database');
 jest.mock('../../src/services/websocketService', () => ({
@@ -42,6 +43,34 @@ const jobRow = (over: Record<string, unknown> = {}) => ({
   session_expires_at: new Date(Date.now() + 5 * 60_000),
   ...over,
 });
+
+/** The job row and printer that let a paid job be queued (see jobIsProducible). */
+const producibleRules: Rule[] = [
+  [
+    'FROM print_jobs WHERE id',
+    [
+      {
+        kiosk_id: 'k1',
+        paper_type_code: 'A4_PLAIN',
+        paper_size: 'a4',
+        color_mode: 'bw',
+        print_sides: 'single',
+        copies: 1,
+      },
+    ],
+  ],
+  [
+    'FROM printers p',
+    [
+      {
+        supports_color: true,
+        supports_double_sided: true,
+        max_copies: 100,
+        paper_type_code: 'A4_PLAIN',
+      },
+    ],
+  ],
+];
 
 const orderRow = (over: Record<string, unknown> = {}) => ({
   job_id: JOB,
@@ -140,7 +169,7 @@ describe('PaymentService', () => {
     const params = { orderId: 'order_1', paymentId: 'pay_1', signature: 'sig' };
 
     it('queues the job when the order amount equals the job total', async () => {
-      build([['FROM payment_orders po', [orderRow()]]]);
+      build([['FROM payment_orders po', [orderRow()]], ...producibleRules]);
 
       const res = await service.verifyAndCapturePayment(params);
 
@@ -149,6 +178,56 @@ describe('PaymentService', () => {
       expect(db.sqlFor('status = $2, queued_at')).toHaveLength(1);
       expect(enqueue).toHaveBeenCalledWith(JOB, 0, db.client);
       expect(db.sqlFor('COMMIT')).toHaveLength(1);
+    });
+
+    it('paid but no printer can produce it: not queued, marked for refund', async () => {
+      build([
+        ['FROM payment_orders po', [orderRow()]],
+        producibleRules[0],
+        ['FROM printers p', []],
+      ]);
+
+      const res = await service.verifyAndCapturePayment(params);
+
+      expect(res.success).toBe(true);
+      expect(enqueue).not.toHaveBeenCalled();
+      const mark = db.sqlFor('error_message = $1')[0];
+      expect(mark.params[0]).toContain('refund required');
+      expect(db.sqlFor('status = $2, queued_at')).toHaveLength(0);
+    });
+
+    it('refunds that job automatically after the capture commits', async () => {
+      const refund = jest
+        .spyOn(refundService, 'refundJob')
+        .mockResolvedValue({ jobId: JOB } as never);
+      build([
+        ['FROM payment_orders po', [orderRow()]],
+        producibleRules[0],
+        ['FROM printers p', []],
+      ]);
+
+      await service.verifyAndCapturePayment(params);
+
+      expect(refund).toHaveBeenCalledWith(expect.objectContaining({ jobId: JOB, tenantId: null }));
+      expect(db.sqlFor('COMMIT')).toHaveLength(1);
+      refund.mockRestore();
+    });
+
+    it('a failed automatic refund leaves the payment captured and does not throw', async () => {
+      const refund = jest
+        .spyOn(refundService, 'refundJob')
+        .mockRejectedValue(new Error('gateway down'));
+      build([
+        ['FROM payment_orders po', [orderRow()]],
+        producibleRules[0],
+        ['FROM printers p', []],
+      ]);
+
+      const res = await service.verifyAndCapturePayment(params);
+
+      expect(res.success).toBe(true);
+      expect(db.sqlFor('COMMIT')).toHaveLength(1);
+      refund.mockRestore();
     });
 
     it('pay-less-print-more: refuses to queue when the job total grew after the order', async () => {
@@ -313,7 +392,7 @@ describe('PaymentService', () => {
     });
 
     it('captures payment.captured through the shared path', async () => {
-      build([['FROM payment_orders po', [orderRow()]]]);
+      build([['FROM payment_orders po', [orderRow()]], ...producibleRules]);
       const body = event('payment.captured', {
         id: 'pay_9',
         order_id: 'order_1',

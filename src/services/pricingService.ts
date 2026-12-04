@@ -2,6 +2,7 @@ import { Database, QueryResultRow, db } from '../config/database';
 import { AppError } from '../utils/errors';
 import { PrintSettings, PricingResult } from '../types/printJob';
 import logger from '../utils/logger';
+import { requestedPaperTypeCode } from './paperTypes';
 
 interface PriceListRow extends QueryResultRow {
   id: string;
@@ -123,6 +124,39 @@ export class PricingService {
   }
 
   /**
+   * Price per page for one paper type and colour, at the most specific scope
+   * that has a rule for it: kiosk, then organisation, then platform. Returns
+   * null when no scope has one, which means the combination is not offered.
+   */
+  async resolveRate(
+    paperTypeCode: string,
+    colorMode: PrintSettings['colorMode'],
+    kioskId?: string
+  ): Promise<number | null> {
+    const result = await this.database.query<{ price_per_page: string | number }>(
+      `SELECT spr.price_per_page
+         FROM shop_price_rules spr
+         LEFT JOIN kiosks k ON k.id = $3
+        WHERE spr.paper_type_code = $1
+          AND spr.color_mode = $2
+          AND spr.effective_from <= NOW()
+          AND (
+               spr.kiosk_id = $3
+            OR (spr.kiosk_id IS NULL AND spr.organization_id = k.organization_id)
+            OR (spr.kiosk_id IS NULL AND spr.organization_id IS NULL)
+          )
+        ORDER BY (spr.kiosk_id IS NOT NULL) DESC,
+                 (spr.organization_id IS NOT NULL) DESC,
+                 spr.effective_from DESC
+        LIMIT 1`,
+      [paperTypeCode, colorMode, kioskId ?? null]
+    );
+
+    if (result.rows.length === 0) return null;
+    return Number(result.rows[0].price_per_page);
+  }
+
+  /**
    * Calculate price for a print job based on settings and document page count.
    *
    * @param kioskId resolves kiosk- and organization-specific rates. Omitted, the
@@ -153,8 +187,19 @@ export class PricingService {
       // Rates come from the database so the dashboard can change them without
       // a deploy. The caller snapshots the result onto the job, so a later price
       // change never alters what this customer was quoted.
+      // The price depends on paper type and colour. A combination with no rule
+      // at any scope is not offered, so it is refused rather than priced.
+      const paperTypeCode = requestedPaperTypeCode(settings);
+      const pricePerPage = await this.resolveRate(paperTypeCode, settings.colorMode, kioskId);
+      if (pricePerPage === null) {
+        throw new AppError(
+          `Price not set for ${paperTypeCode} ${settings.colorMode === 'color' ? 'colour' : 'black and white'}`,
+          400,
+          'PRICE_NOT_AVAILABLE'
+        );
+      }
+
       const prices = await this.resolvePrices(kioskId);
-      const pricePerPage = settings.colorMode === 'color' ? prices.colorPerPage : prices.bwPerPage;
 
       // Calculate total pages to charge for (physical pages * copies)
       const totalPages = physicalPages * settings.copies;

@@ -13,6 +13,13 @@ import {
 } from '../middleware/adminAuth';
 import { asyncHandler } from '../utils/asyncHandler';
 import { leadController } from '../controllers/leadController';
+import { shopOperationsController as shopOps } from '../controllers/shopOperationsController';
+import {
+  printerIdParamSchema,
+  priceGridQuerySchema,
+  setLoadoutsSchema,
+  setPriceGridSchema,
+} from '../validators/shopOperationsValidator';
 import { refundController } from '../controllers/refundController';
 import { physicalOutcomeController } from '../controllers/physicalOutcomeController';
 import { jobIdParamSchema } from '../validators/queueValidator';
@@ -287,6 +294,39 @@ router.put(
   requirePermission(PERMISSIONS.SHOP_PRICING_WRITE),
   validate(shopPricingSchema),
   h(c.setOwnPricing.bind(c))
+);
+
+// The shop's printers, the paper each has loaded, and per paper type prices.
+// Every route is scoped to the caller's own shop (see ShopOperationsController).
+router.get(
+  '/shop/printers',
+  requirePermission(PERMISSIONS.PRINTERS_READ),
+  h(shopOps.listPrinters.bind(shopOps))
+);
+router.get(
+  '/shop/printers/:printerId/loadouts',
+  requirePermission(PERMISSIONS.PRINTERS_READ),
+  validate(printerIdParamSchema, 'params'),
+  h(shopOps.getLoadouts.bind(shopOps))
+);
+router.put(
+  '/shop/printers/:printerId/loadouts',
+  requirePermission(PERMISSIONS.PRINTERS_MANAGE),
+  validate(printerIdParamSchema, 'params'),
+  validate(setLoadoutsSchema),
+  h(shopOps.setLoadouts.bind(shopOps))
+);
+router.get(
+  '/shop/prices',
+  requirePermission(PERMISSIONS.PRICING_READ),
+  validate(priceGridQuerySchema, 'query'),
+  h(shopOps.getPriceGrid.bind(shopOps))
+);
+router.put(
+  '/shop/prices',
+  requirePermission(PERMISSIONS.SHOP_PRICING_WRITE),
+  validate(setPriceGridSchema),
+  h(shopOps.setPriceGrid.bind(shopOps))
 );
 
 // ---------------------------------------------------------------------------

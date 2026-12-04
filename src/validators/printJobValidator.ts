@@ -1,4 +1,10 @@
 import Joi from 'joi';
+import { NextFunction, Request, Response } from 'express';
+
+/** A paper type code from the catalogue, e.g. A4_GLOSSY. Existence is checked in the service. */
+const paperTypeCode = Joi.string()
+  .pattern(/^[A-Z0-9_]{1,40}$/)
+  .messages({ 'string.pattern.base': 'Paper type must be a catalogue code such as A4_GLOSSY' });
 
 export const printSettingsSchema = Joi.object({
   colorMode: Joi.string().valid('bw', 'color').required().messages({
@@ -31,8 +37,10 @@ export const printSettingsSchema = Joi.object({
     'any.only': 'Print sides must be either "single" or "double"',
   }),
 
-  paperSize: Joi.string().valid('a4', 'letter').default('a4').messages({
-    'any.only': 'Paper size must be either "a4" or "letter"',
+  paperType: paperTypeCode,
+
+  paperSize: Joi.string().valid('a4', 'a3', 'letter').messages({
+    'any.only': 'Paper size must be "a4", "a3" or "letter"',
   }),
 
   orientation: Joi.string().valid('portrait', 'landscape').default('portrait').messages({
@@ -50,7 +58,8 @@ export const createPrintJobSchema = Joi.object({
     otherwise: Joi.forbidden(),
   }),
   printSides: Joi.string().valid('single', 'double').default('single'),
-  paperSize: Joi.string().valid('a4', 'letter').default('a4'),
+  paperType: paperTypeCode,
+  paperSize: Joi.string().valid('a4', 'a3', 'letter'),
   orientation: Joi.string().valid('portrait', 'landscape').default('portrait'),
 });
 
@@ -60,7 +69,8 @@ export const updatePrintJobSettingsSchema = Joi.object({
   pageRange: Joi.string().valid('all', 'custom').optional(),
   customRange: Joi.string().optional(),
   printSides: Joi.string().valid('single', 'double').optional(),
-  paperSize: Joi.string().valid('a4', 'letter').optional(),
+  paperType: paperTypeCode.optional(),
+  paperSize: Joi.string().valid('a4', 'a3', 'letter').optional(),
   orientation: Joi.string().valid('portrait', 'landscape').optional(),
 }).min(1);
 
@@ -71,7 +81,7 @@ export const getPrintJobSchema = Joi.object({
   }),
 });
 
-export const validateJobIdParam = (req: any, res: any, next: any): void => {
+export const validateJobIdParam = (req: Request, res: Response, next: NextFunction): void => {
   const { jobId } = req.params;
   const { error } = Joi.string().uuid().required().validate(jobId);
 

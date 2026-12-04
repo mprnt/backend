@@ -200,6 +200,7 @@ describe('QueueService', () => {
       supports_color: false,
       supports_double_sided: false,
       max_copies: 100,
+      supported_paper_sizes: ['a4'],
     };
 
     const jobRow = {
@@ -292,7 +293,53 @@ describe('QueueService', () => {
       });
 
       const [, params] = client.sqlFor('JOIN print_jobs pj')[0];
-      expect(params).toEqual([printerRow.kiosk_id, false, false]);
+      expect(params).toEqual([printerRow.kiosk_id, false, false, printerRow.id, 100]);
+    });
+
+    it('only matches jobs whose paper type is an enabled loadout and copies fit', async () => {
+      client.query
+        .mockResolvedValueOnce(result([])) // expiry BEGIN
+        .mockResolvedValueOnce(result([])) // expiry UPDATE
+        .mockResolvedValueOnce(result([])) // expiry COMMIT
+        .mockResolvedValueOnce(result([])) // BEGIN
+        .mockResolvedValueOnce(result([printerRow])) // printer lookup
+        .mockResolvedValueOnce(result([])) // in-flight check
+        .mockResolvedValueOnce(result([])); // job lookup
+
+      await service.pollQueue({
+        printerId: 'RPI_M001_01',
+        printerUuid: printerRow.id,
+        capabilities: {} as any,
+      });
+
+      const [sql, params] = client.sqlFor('JOIN print_jobs pj')[0];
+      expect(sql).toContain('printer_paper_loadouts');
+      expect(sql).toContain('ppl.enabled');
+      expect(sql).toContain('pj.copies <= $5');
+      expect(params[3]).toBe(printerRow.id);
+      expect(params[4]).toBe(100);
+    });
+
+    it('a resumed job keeps its copies check but is not re-checked against loadouts', async () => {
+      client.query
+        .mockResolvedValueOnce(result([])) // expiry BEGIN
+        .mockResolvedValueOnce(result([])) // expiry UPDATE
+        .mockResolvedValueOnce(result([])) // expiry COMMIT
+        .mockResolvedValueOnce(result([])) // BEGIN
+        .mockResolvedValueOnce(result([printerRow])) // printer lookup
+        .mockResolvedValueOnce(result([{ job_id: 'job-in-flight' }])) // in-flight check
+        .mockResolvedValueOnce(result([])); // job lookup
+
+      await service.pollQueue({
+        printerId: 'RPI_M001_01',
+        printerUuid: printerRow.id,
+        capabilities: {} as any,
+      });
+
+      const [sql, params] = client.sqlFor('JOIN print_jobs pj')[0];
+      expect(sql).toContain('pj.copies <= $5');
+      expect(sql).not.toContain('printer_paper_loadouts');
+      expect(params[5]).toBe('job-in-flight');
     });
 
     it('only ever hands out jobs that were paid for', async () => {
@@ -337,8 +384,11 @@ describe('QueueService', () => {
       expect(assignment!.jobId).toBe('job-in-flight');
       expect(assignment!.attempt).toBe(2);
       const [sql, params] = client.sqlFor('JOIN print_jobs pj')[0];
-      expect(sql).toContain('pq.job_id = $4');
-      expect(params[3]).toBe('job-in-flight');
+      expect(sql).toContain('pq.job_id = $6');
+      expect(params[5]).toBe('job-in-flight');
+      // A resume is not re-checked against loadouts: turning paper off mid-print
+      // must not strand the job the printer already holds.
+      expect(sql).not.toContain('printer_paper_loadouts');
     });
 
     it('gives no work to a printer in maintenance', async () => {

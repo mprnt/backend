@@ -64,6 +64,8 @@ interface PollPrinterRow {
   status: Printer['status'];
   supports_color: boolean;
   supports_double_sided: boolean;
+  max_copies: number;
+  supported_paper_sizes: string[] | null;
 }
 
 interface InFlightJobRow {
@@ -324,7 +326,8 @@ export class QueueService {
       // compromised or buggy Pi must not be able to claim a colour job by
       // claiming colour support it does not have.
       const printerResult = await client.query<PollPrinterRow>(
-        `SELECT id, kiosk_id, status, supports_color, supports_double_sided, max_copies
+        `SELECT id, kiosk_id, status, supports_color, supports_double_sided, max_copies,
+                supported_paper_sizes
            FROM printers
           WHERE id = $1 AND revoked_at IS NULL`,
         [params.printerUuid]
@@ -352,7 +355,35 @@ export class QueueService {
         [printer.id]
       );
 
-      const jobFilter = inFlight.rows.length > 0 ? 'pq.job_id = $4' : `pq.status = 'queued'`;
+      // A job is only handed to a printer that can produce it exactly as the
+      // customer ordered: colour, duplex, paper type (an enabled loadout) and
+      // copy count. Anything the printer cannot do stays queued for a printer
+      // that can. Capabilities and loadouts come from the database, never the
+      // request body.
+      const matchParams: unknown[] = [
+        printer.kiosk_id,
+        printer.supports_color,
+        printer.supports_double_sided,
+        printer.id,
+        printer.max_copies,
+      ];
+
+      // A resumed job was matched when it was first claimed. Checking the loadout
+      // again would strand it if the shop turned that paper off mid-print, so a
+      // resume is matched on the job id alone.
+      let jobFilter = `pq.status = 'queued'`;
+      let loadoutFilter = `AND EXISTS (
+              SELECT 1 FROM printer_paper_loadouts ppl
+               WHERE ppl.printer_id = $4
+                 AND ppl.enabled
+                 AND ppl.paper_type_code =
+                     COALESCE(pj.paper_type_code, UPPER(pj.paper_size) || '_PLAIN')
+            )`;
+      if (inFlight.rows.length > 0) {
+        matchParams.push(inFlight.rows[0].job_id);
+        jobFilter = 'pq.job_id = $6';
+        loadoutFilter = '';
+      }
 
       const jobResult = await client.query<PollJobRow>(
         `SELECT pq.job_id, pq.priority, pq.lease_count,
@@ -372,17 +403,12 @@ export class QueueService {
             AND pj.print_deadline_at > NOW()
             AND (pj.color_mode <> 'color'  OR $2 = true)
             AND (pj.print_sides <> 'double' OR $3 = true)
+            ${loadoutFilter}
+            AND pj.copies <= $5
           ORDER BY pq.priority DESC, pq.queued_at ASC
           LIMIT 1
           FOR UPDATE OF pq SKIP LOCKED`,
-        inFlight.rows.length > 0
-          ? [
-              printer.kiosk_id,
-              printer.supports_color,
-              printer.supports_double_sided,
-              inFlight.rows[0].job_id,
-            ]
-          : [printer.kiosk_id, printer.supports_color, printer.supports_double_sided]
+        matchParams
       );
 
       if (jobResult.rows.length === 0) {

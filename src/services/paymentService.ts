@@ -16,6 +16,8 @@ import { RazorpayService } from './razorpayService';
 import { websocketService } from './websocketService';
 import { queueService, printWindowMinutes } from './queueService';
 import { revenueSplitService } from './revenueSplitService';
+import { kioskOfferService } from './kioskOfferService';
+import { refundService } from './refundService';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -51,6 +53,8 @@ interface CaptureOutcome {
   jobRefunded: boolean;
   /** The upload was deleted (session expired) before the money arrived; recorded, not queued. */
   documentMissing: boolean;
+  /** No printer at the kiosk can produce the job; recorded, not queued, and refunded after commit. */
+  configurationMissing: boolean;
   transaction: PaymentTransaction;
 }
 
@@ -382,7 +386,30 @@ export class PaymentService {
       });
     }
 
+    if (outcome.configurationMissing) {
+      await this.refundUnproducibleJob(outcome.jobId);
+    }
+
     return outcome;
+  }
+
+  /**
+   * Refund a paid job that no printer can produce. Runs after the capture has
+   * committed, so the payment record is safe whatever happens here. If the
+   * refund fails, the job stays paid and flagged for a manual refund.
+   */
+  private async refundUnproducibleJob(jobId: string): Promise<void> {
+    try {
+      await refundService.refundJob({
+        jobId,
+        reason: 'No printer at this kiosk can produce this configuration',
+        tenantId: null,
+        requestedBy: null,
+      });
+      logger.info('Refunded paid job with no producing printer', { jobId });
+    } catch (error) {
+      logger.error('Automatic refund failed; job left for a manual refund', { jobId, error });
+    }
   }
 
   /**
@@ -447,6 +474,7 @@ export class PaymentService {
         jobId: order.job_id,
         alreadyCaptured: true,
         queued: false,
+        configurationMissing: false,
         jobRefunded: order.payment_status === 'refunded',
         // A repeat verify must not report success for a job that never queued.
         amountMismatch: orderPaise !== jobPaise,
@@ -495,6 +523,7 @@ export class PaymentService {
     );
 
     let queued = false;
+    let configurationMissing = false;
     const jobRefunded = order.payment_status === 'refunded';
     // document_id is SET NULL when the expiry sweep deletes the upload.
     const documentMissing = order.document_id === null;
@@ -551,6 +580,22 @@ export class PaymentService {
         orderId: args.orderId,
         jobId: order.job_id,
       });
+    } else if (!(await this.jobIsProducible(client, order.job_id))) {
+      // Paid, but no printer at the kiosk can produce it (paper removed, or the
+      // configuration is no longer offered). Queueing would strand it until its
+      // deadline, so it is recorded as paid and refunded once this commits.
+      configurationMissing = true;
+      await client.query(
+        `UPDATE print_jobs
+         SET payment_status = 'paid', paid_at = NOW(), print_deadline_at = NOW() + make_interval(mins => ${printWindowMinutes()}), error_message = $1
+         WHERE id = $2`,
+        ['No printer at this kiosk can produce this configuration; refund required', order.job_id]
+      );
+      await revenueSplitService.snapshotPaidJob(client, order.job_id);
+      logger.error('Paid job has no producing printer; job not queued', {
+        orderId: args.orderId,
+        jobId: order.job_id,
+      });
     } else {
       await client.query(
         `UPDATE print_jobs
@@ -580,6 +625,7 @@ export class PaymentService {
       alreadyCaptured: false,
       queued,
       amountMismatch: amountMismatch && order.payment_status !== 'paid' && !jobRefunded,
+      configurationMissing,
       jobRefunded,
       documentMissing:
         documentMissing && !amountMismatch && order.payment_status !== 'paid' && !jobRefunded,
@@ -600,6 +646,44 @@ export class PaymentService {
   /**
    * Get payment order details
    */
+  /**
+   * True when a printer at the job's kiosk can still produce it exactly. Runs
+   * inside the capture transaction, so it sees the same printer and loadout
+   * state the queue would.
+   */
+  private async jobIsProducible(client: PoolClient, jobId: string): Promise<boolean> {
+    const result = await client.query<{
+      kiosk_id: string;
+      paper_type_code: string | null;
+      paper_size: 'a4' | 'a3' | 'letter';
+      color_mode: 'bw' | 'color';
+      print_sides: 'single' | 'double';
+      copies: number;
+    }>(
+      `SELECT kiosk_id, paper_type_code, paper_size, color_mode, print_sides, copies
+         FROM print_jobs WHERE id = $1`,
+      [jobId]
+    );
+    const job = result.rows[0];
+    if (!job) return false;
+
+    try {
+      await kioskOfferService.assertProducible(client, job.kiosk_id, {
+        paperType: job.paper_type_code ?? undefined,
+        paperSize: job.paper_size,
+        colorMode: job.color_mode,
+        printSides: job.print_sides,
+        copies: job.copies,
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'CONFIGURATION_NOT_AVAILABLE') {
+        return false;
+      }
+      throw error;
+    }
+  }
+
   async getPaymentOrder(orderId: string): Promise<PaymentOrder | null> {
     const result = await this.database.query<{
       id: string;

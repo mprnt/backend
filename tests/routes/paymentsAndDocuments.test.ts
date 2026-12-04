@@ -64,7 +64,34 @@ describe('POST /payment/verify', () => {
   const body = { orderId: 'order_1', paymentId: 'pay_1', signature: 'sig' };
 
   it('captures and queues when amounts match', async () => {
-    useScriptedDb([sessionRule(TOKEN), ['FROM payment_orders po', [orderRow()]]]);
+    useScriptedDb([
+      sessionRule(TOKEN),
+      ['FROM payment_orders po', [orderRow()]],
+      [
+        'FROM print_jobs WHERE id',
+        [
+          {
+            kiosk_id: 'k1',
+            paper_type_code: 'A4_PLAIN',
+            paper_size: 'a4',
+            color_mode: 'bw',
+            print_sides: 'single',
+            copies: 1,
+          },
+        ],
+      ],
+      [
+        'FROM printers p',
+        [
+          {
+            supports_color: true,
+            supports_double_sided: true,
+            max_copies: 100,
+            paper_type_code: 'A4_PLAIN',
+          },
+        ],
+      ],
+    ]);
 
     const res = await request(app)
       .post(`${API}/payment/verify`)
@@ -144,7 +171,33 @@ describe('POST /payment/webhook', () => {
   const sign = (raw: string) => crypto.createHmac('sha256', SECRET).update(raw).digest('hex');
 
   it('captures with a valid signature over the raw body (no session token)', async () => {
-    useScriptedDb([['FROM payment_orders po', [orderRow()]]]);
+    useScriptedDb([
+      ['FROM payment_orders po', [orderRow()]],
+      [
+        'FROM print_jobs WHERE id',
+        [
+          {
+            kiosk_id: 'k1',
+            paper_type_code: 'A4_PLAIN',
+            paper_size: 'a4',
+            color_mode: 'bw',
+            print_sides: 'single',
+            copies: 1,
+          },
+        ],
+      ],
+      [
+        'FROM printers p',
+        [
+          {
+            supports_color: true,
+            supports_double_sided: true,
+            max_copies: 100,
+            paper_type_code: 'A4_PLAIN',
+          },
+        ],
+      ],
+    ]);
 
     const res = await request(app)
       .post(`${API}/payment/webhook`)
@@ -158,7 +211,33 @@ describe('POST /payment/webhook', () => {
   });
 
   it('400 for a forged signature', async () => {
-    useScriptedDb([['FROM payment_orders po', [orderRow()]]]);
+    useScriptedDb([
+      ['FROM payment_orders po', [orderRow()]],
+      [
+        'FROM print_jobs WHERE id',
+        [
+          {
+            kiosk_id: 'k1',
+            paper_type_code: 'A4_PLAIN',
+            paper_size: 'a4',
+            color_mode: 'bw',
+            print_sides: 'single',
+            copies: 1,
+          },
+        ],
+      ],
+      [
+        'FROM printers p',
+        [
+          {
+            supports_color: true,
+            supports_double_sided: true,
+            max_copies: 100,
+            paper_type_code: 'A4_PLAIN',
+          },
+        ],
+      ],
+    ]);
 
     const res = await request(app)
       .post(`${API}/payment/webhook`)

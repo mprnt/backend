@@ -17,6 +17,7 @@ const jobRow = (over: Record<string, unknown> = {}) => ({
   custom_range: null,
   print_sides: 'single',
   paper_size: 'a4',
+  paper_type_code: 'A4_PLAIN',
   orientation: 'portrait',
   page_count: 2,
   kiosk_id: 'k1',
@@ -39,7 +40,21 @@ describe('PrintJobService.updateSettings — settings lock', () => {
   afterEach(() => jest.restoreAllMocks());
 
   const build = (rules: Parameters<typeof scriptedDb>[0]) => {
-    db = scriptedDb(rules);
+    db = scriptedDb([
+      ['FROM paper_types', [{ code: 'A4_PLAIN', paper_size: 'a4', active: true }]],
+      [
+        'FROM printers p',
+        [
+          {
+            supports_color: true,
+            supports_double_sided: true,
+            max_copies: 100,
+            paper_type_code: 'A4_PLAIN',
+          },
+        ],
+      ],
+      ...(rules ?? []),
+    ]);
     service = new PrintJobService(db as never);
   };
 

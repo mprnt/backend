@@ -6,6 +6,7 @@ import { createLeadSchema } from '../validators/leadValidator';
 import { asyncHandler } from '../utils/asyncHandler';
 import { pricingService } from '../services/pricingService';
 import { sessionService } from '../services/sessionService';
+import { kioskOfferService } from '../services/kioskOfferService';
 
 const router = Router();
 
@@ -63,6 +64,37 @@ router.get(
         minCharge: prices.minCharge,
         currency: 'INR',
       },
+    });
+  })
+);
+
+/**
+ * What a QR point can print right now, with prices. Only combinations a printer
+ * at this kiosk has loaded, can colour, and has a price for are listed. The QR
+ * app builds its paper and colour choices from this list alone.
+ */
+router.get(
+  '/options',
+  asyncHandler(async (req: Request, res: Response) => {
+    const code = typeof req.query.kioskId === 'string' ? req.query.kioskId : undefined;
+    const kiosk = code ? await sessionService.getKioskByKioskId(code) : null;
+
+    if (!kiosk || kiosk.status !== 'active') {
+      res.json({
+        status: 'success',
+        data: { kioskId: code ?? null, currency: 'INR', minCharge: 0, options: [] },
+      });
+      return;
+    }
+
+    const [options, prices] = await Promise.all([
+      kioskOfferService.getOffers(kiosk.id),
+      pricingService.resolvePrices(kiosk.id),
+    ]);
+
+    res.json({
+      status: 'success',
+      data: { kioskId: kiosk.kiosk_id, currency: 'INR', minCharge: prices.minCharge, options },
     });
   })
 );
