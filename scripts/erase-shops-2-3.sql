@@ -135,6 +135,11 @@ DELETE FROM price_lists
  WHERE organization_id IN (SELECT id FROM target_orgs)
     OR kiosk_id IN (SELECT id FROM target_kiosks);
 
+-- Per paper type and colour prices (migration 030). Scoped the same way.
+DELETE FROM shop_price_rules
+ WHERE organization_id IN (SELECT id FROM target_orgs)
+    OR kiosk_id IN (SELECT id FROM target_kiosks);
+
 -- print_jobs.split_term_id pointed at these terms; the jobs are gone above.
 DELETE FROM revenue_split_terms
  WHERE organization_id IN (SELECT id FROM target_orgs)
@@ -150,6 +155,10 @@ DELETE FROM partner_onboarding_drafts
 -- 4. Hardware: printers (heartbeats cascade), then kiosks
 -- ---------------------------------------------------------------------------
 DELETE FROM printer_heartbeats
+ WHERE printer_id IN (SELECT p.id FROM printers p WHERE p.kiosk_id IN (SELECT id FROM target_kiosks));
+
+-- Loadouts belong to the printer (migration 029). Removed explicitly, not by cascade.
+DELETE FROM printer_paper_loadouts
  WHERE printer_id IN (SELECT p.id FROM printers p WHERE p.kiosk_id IN (SELECT id FROM target_kiosks));
 
 DELETE FROM printers WHERE kiosk_id IN (SELECT id FROM target_kiosks);
@@ -172,6 +181,8 @@ DELETE FROM audit_logs
 UPDATE admin_users SET created_by = NULL WHERE created_by IN (SELECT id FROM target_admins);
 UPDATE organizations SET onboarded_by = NULL WHERE onboarded_by IN (SELECT id FROM target_admins);
 UPDATE price_lists SET created_by = NULL WHERE created_by IN (SELECT id FROM target_admins);
+UPDATE shop_price_rules SET created_by = NULL WHERE created_by IN (SELECT id FROM target_admins);
+UPDATE printer_paper_loadouts SET updated_by = NULL WHERE updated_by IN (SELECT id FROM target_admins);
 UPDATE partner_onboarding_drafts SET created_by = NULL WHERE created_by IN (SELECT id FROM target_admins);
 UPDATE partner_onboarding_drafts SET completed_by = NULL WHERE completed_by IN (SELECT id FROM target_admins);
 UPDATE admin_permission_overrides SET granted_by = NULL WHERE granted_by IN (SELECT id FROM target_admins);

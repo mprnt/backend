@@ -14,6 +14,8 @@ import {
 import { asyncHandler } from '../utils/asyncHandler';
 import { leadController } from '../controllers/leadController';
 import { shopOperationsController as shopOps } from '../controllers/shopOperationsController';
+import { platformShopsController } from '../controllers/platformShopsController';
+import { shopIdParamSchema } from '../validators/platformShopValidator';
 import {
   printerIdParamSchema,
   priceGridQuerySchema,
@@ -327,6 +329,21 @@ router.put(
   requirePermission(PERMISSIONS.SHOP_PRICING_WRITE),
   validate(setPriceGridSchema),
   h(shopOps.setPriceGrid.bind(shopOps))
+);
+
+// Platform, read-only: every shop's printers, loadouts and prices. Super admins only.
+router.get(
+  '/platform/shops',
+  requireSuperAdmin,
+  requirePermission(PERMISSIONS.ORGS_READ),
+  h(platformShopsController.listShops.bind(platformShopsController))
+);
+router.get(
+  '/platform/shops/:organizationId/overview',
+  requireSuperAdmin,
+  requirePermission(PERMISSIONS.ORGS_READ),
+  validate(shopIdParamSchema, 'params'),
+  h(platformShopsController.shopOverview.bind(platformShopsController))
 );
 
 // ---------------------------------------------------------------------------
