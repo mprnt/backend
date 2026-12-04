@@ -96,6 +96,12 @@ suiteFor()('expiry, release, physical outcome and evidence (real database)', () 
        RETURNING id`,
       [label, kioskId]
     );
+    // Routing only offers a job to a printer with an enabled loadout for its paper type.
+    await pool.query(
+      `INSERT INTO printer_paper_loadouts (printer_id, paper_type_code, enabled)
+       VALUES ($1, 'A4_PLAIN', true)`,
+      [r.rows[0].id]
+    );
     return r.rows[0].id;
   }
 
@@ -114,10 +120,10 @@ suiteFor()('expiry, release, physical outcome and evidence (real database)', () 
     );
     const j = await pool.query<{ id: string }>(
       `INSERT INTO print_jobs (session_id, document_id, kiosk_id, color_mode, copies,
-              page_range, print_sides, paper_size, orientation, total_pages,
+              page_range, print_sides, paper_size, paper_type_code, orientation, total_pages,
               base_price_per_page, total_amount, status, payment_status,
               paid_at, queued_at, print_deadline_at)
-       VALUES ($1, $2, $3, 'bw', 2, 'all', 'single', 'a4', 'portrait', $4,
+       VALUES ($1, $2, $3, 'bw', 2, 'all', 'single', 'a4', 'A4_PLAIN', 'portrait', $4,
                1, 10, 'queued', 'paid',
                NOW() - make_interval(mins => 1), NOW(),
                NOW() + make_interval(mins => $5))

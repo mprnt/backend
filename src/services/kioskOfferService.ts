@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import { Database, db } from '../config/database';
 import { AppError } from '../utils/errors';
 import type { PrintSettings } from '../types/printJob';
-import { pricingService } from './pricingService';
+import { PricingService, pricingService } from './pricingService';
 import { requestedPaperTypeCode } from './paperTypes';
 
 /** One printable choice at a kiosk: a paper type in one colour mode, priced. */
@@ -48,7 +48,10 @@ const CAPABLE_PRINTERS_SQL = `
  * price for it. Nothing else is offered and nothing else is accepted.
  */
 export class KioskOfferService {
-  constructor(private database: Database = db) {}
+  constructor(
+    private database: Database = db,
+    private pricing: Pick<PricingService, 'resolveRate'> = pricingService
+  ) {}
 
   async getOffers(kioskUuid: string): Promise<KioskOffer[]> {
     const [printers, catalogue] = await Promise.all([
@@ -67,7 +70,7 @@ export class KioskOfferService {
         );
         if (able.length === 0) continue;
 
-        const pricePerPage = await pricingService.resolveRate(type.code, colorMode, kioskUuid);
+        const pricePerPage = await this.pricing.resolveRate(type.code, colorMode, kioskUuid);
         if (pricePerPage === null) continue;
 
         offers.push({

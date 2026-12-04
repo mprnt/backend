@@ -382,7 +382,9 @@ export class QueueService {
       if (inFlight.rows.length > 0) {
         matchParams.push(inFlight.rows[0].job_id);
         jobFilter = 'pq.job_id = $6';
-        loadoutFilter = '';
+        // Postgres needs every bound parameter referenced, so $4 stays in the
+        // statement on a resume. The condition is true and filters nothing.
+        loadoutFilter = 'AND $4::uuid IS NOT NULL';
       }
 
       const jobResult = await client.query<PollJobRow>(
