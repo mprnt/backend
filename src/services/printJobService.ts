@@ -1,14 +1,18 @@
 import { randomUUID } from 'crypto';
+import type { PoolClient } from 'pg';
 import { Database, db } from '../config/database';
 import { AppError } from '../utils/errors';
 import {
   PrintJob,
+  PaperSize,
   PrintSettings,
   CreatePrintJobParams,
   UpdatePrintJobSettingsParams,
   PricingResult,
 } from '../types/printJob';
 import { pricingService } from './pricingService';
+import { requestedPaperTypeCode } from './paperTypes';
+import { kioskOfferService } from './kioskOfferService';
 import logger from '../utils/logger';
 
 interface PrintJobRow {
@@ -22,6 +26,7 @@ interface PrintJobRow {
   copies: number;
   orientation: PrintJob['orientation'];
   paper_size: PrintJob['paperSize'];
+  paper_type_code: string | null;
   print_sides: PrintJob['printSides'];
   base_price_per_page: string;
   total_pages: number;
@@ -54,8 +59,46 @@ interface DocumentProcessingRow {
   processed: boolean;
 }
 
+interface PaperTypeRow {
+  code: string;
+  paper_size: PaperSize;
+  active: boolean;
+}
+
 export class PrintJobService {
   constructor(private database: Database = db) {}
+
+  /**
+   * Resolve the paper a job asks for to a catalogue row that is offered now.
+   * A paper type code wins; a bare size maps to that size's plain type. If both
+   * are given they must agree. Inactive types (e.g. retired Letter) are refused.
+   */
+  async resolvePaperType(
+    client: Pick<PoolClient, 'query'>,
+    settings: Pick<PrintSettings, 'paperType' | 'paperSize'>
+  ): Promise<{ code: string; paperSize: PaperSize }> {
+    const code = requestedPaperTypeCode(settings);
+
+    const result = await client.query<PaperTypeRow>(
+      `SELECT code, paper_size, active FROM paper_types WHERE code = $1`,
+      [code]
+    );
+    const row = result.rows[0];
+
+    if (!row || !row.active) {
+      throw new AppError(`Paper type ${code} is not available`, 400, 'PAPER_TYPE_NOT_AVAILABLE');
+    }
+
+    if (settings.paperSize !== undefined && settings.paperSize !== row.paper_size) {
+      throw new AppError(
+        'Paper size does not match the selected paper type',
+        400,
+        'PAPER_TYPE_MISMATCH'
+      );
+    }
+
+    return { code: row.code, paperSize: row.paper_size };
+  }
 
   /**
    * Create a new print job
@@ -131,7 +174,14 @@ export class PrintJobService {
         params.kioskId
       );
 
-      // 5. Create print job
+      // 5. Resolve the paper type to an offered catalogue row
+      const paper = await this.resolvePaperType(client, params.settings);
+      await kioskOfferService.assertProducible(client, params.kioskId, {
+        ...params.settings,
+        paperType: paper.code,
+      });
+
+      // 6. Create print job
       const jobId = randomUUID();
       const insertResult = await client.query<PrintJobRow>(
         `INSERT INTO print_jobs (
@@ -145,13 +195,14 @@ export class PrintJobService {
           copies,
           orientation,
           paper_size,
+          paper_type_code,
           print_sides,
           base_price_per_page,
           total_pages,
           total_amount,
           status,
           created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW())
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW())
         RETURNING *`,
         [
           jobId,
@@ -163,7 +214,8 @@ export class PrintJobService {
           params.settings.customRange || null,
           params.settings.copies,
           params.settings.orientation,
-          params.settings.paperSize,
+          paper.paperSize,
+          paper.code,
           params.settings.printSides,
           pricing.pricePerPage,
           pricing.totalPages,
@@ -304,14 +356,29 @@ export class PrintJobService {
         pageRange: existingJob.page_range,
         customRange: existingJob.custom_range ?? undefined,
         printSides: existingJob.print_sides,
+        paperType: existingJob.paper_type_code ?? undefined,
         paperSize: existingJob.paper_size,
         orientation: existingJob.orientation,
       };
+
+      // Naming one paper field replaces the other, so an old size is never
+      // combined with a new type (or the reverse) and rejected as a mismatch.
+      if (params.settings.paperType !== undefined && params.settings.paperSize === undefined) {
+        delete currentSettings.paperSize;
+      }
+      if (params.settings.paperSize !== undefined && params.settings.paperType === undefined) {
+        delete currentSettings.paperType;
+      }
 
       const newSettings: PrintSettings = {
         ...currentSettings,
         ...params.settings,
       };
+
+      const paper = await this.resolvePaperType(client, newSettings);
+      newSettings.paperType = paper.code;
+      newSettings.paperSize = paper.paperSize;
+      await kioskOfferService.assertProducible(client, existingJob.kiosk_id, newSettings);
 
       // 5. Recalculate pricing
       const pricing = await pricingService.calculatePrice(
@@ -332,7 +399,8 @@ export class PrintJobService {
           print_sides = $7,
           base_price_per_page = $8,
           total_pages = $9,
-          total_amount = $10
+          total_amount = $10,
+          paper_type_code = $12
          WHERE id = $11
          RETURNING *`,
         [
@@ -347,6 +415,7 @@ export class PrintJobService {
           pricing.totalPages,
           pricing.totalAmount,
           params.jobId,
+          paper.code,
         ]
       );
 
@@ -431,6 +500,7 @@ export class PrintJobService {
       copies: row.copies,
       orientation: row.orientation,
       paperSize: row.paper_size,
+      paperType: row.paper_type_code ?? undefined,
       printSides: row.print_sides,
       basePricePerPage: parseFloat(row.base_price_per_page),
       totalPages: row.total_pages,

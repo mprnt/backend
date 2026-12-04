@@ -453,8 +453,8 @@ async function seedJobs(
       `INSERT INTO print_jobs
          (kiosk_id, organization_id, color_mode, copies, base_price_per_page, total_pages,
           total_amount, status, payment_status, paid_at, created_at, completed_at,
-          printed_pages, print_duration_seconds)
-       VALUES ($1, $2, $3, 1, $4, $5, $6, $7, 'paid', $8, $8, $9, $10, $11)
+          printed_pages, print_duration_seconds, paper_type_code)
+       VALUES ($1, $2, $3, 1, $4, $5, $6, $7, 'paid', $8, $8, $9, $10, $11, 'A4_PLAIN')
        RETURNING id`,
       [
         pointId,
