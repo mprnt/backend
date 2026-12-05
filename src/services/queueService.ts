@@ -1,3 +1,4 @@
+import { SubscriptionService, subscriptionService } from './subscriptionService';
 import { Database, PoolClient, db } from '../config/database';
 import { AppError } from '../utils/errors';
 import {
@@ -147,7 +148,10 @@ interface PendingJobsCountRow {
 type QueryParameter = string | number | boolean | null | Date;
 
 export class QueueService {
-  constructor(private database: Database = db) {}
+  constructor(
+    private database: Database = db,
+    private subscriptions: Pick<SubscriptionService, 'isKioskLocked'> = subscriptionService
+  ) {}
 
   // -------------------------------------------------------------------------
   // Printer lifecycle
@@ -338,6 +342,12 @@ export class QueueService {
       }
 
       const printer = printerResult.rows[0];
+
+      // A locked shop's printers are given no work until its monthly payment is made.
+      if (await this.subscriptions.isKioskLocked(printer.kiosk_id)) {
+        await client.query('COMMIT');
+        return null;
+      }
 
       if (printer.status === 'maintenance') {
         await client.query('COMMIT');

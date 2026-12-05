@@ -15,6 +15,8 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { leadController } from '../controllers/leadController';
 import { shopOperationsController as shopOps } from '../controllers/shopOperationsController';
 import { platformShopsController } from '../controllers/platformShopsController';
+import { subscriptionController } from '../controllers/subscriptionController';
+import { requireActiveSubscription } from '../middleware/subscriptionGate';
 import { shopIdParamSchema } from '../validators/platformShopValidator';
 import {
   printerIdParamSchema,
@@ -138,6 +140,10 @@ router.use(requirePasswordChanged);
 router.use(requireMfaEnrolled);
 
 // ---------------------------------------------------------------------------
+// Every route below this line is closed to a shop past its grace period.
+// Sign-in and the billing screens stay open (see subscriptionGate).
+router.use(h(requireActiveSubscription));
+
 // Organizations — platform scope
 // ---------------------------------------------------------------------------
 router.post(
@@ -329,6 +335,14 @@ router.put(
   requirePermission(PERMISSIONS.SHOP_PRICING_WRITE),
   validate(setPriceGridSchema),
   h(shopOps.setPriceGrid.bind(shopOps))
+);
+
+// Monthly software subscription. The shop reads its bill and pays it here.
+router.get('/billing/subscription', h(subscriptionController.get.bind(subscriptionController)));
+router.post(
+  '/billing/subscription/pay',
+  requirePermission(PERMISSIONS.BILLING_PAY),
+  h(subscriptionController.pay.bind(subscriptionController))
 );
 
 // Platform, read-only: every shop's printers, loadouts and prices. Super admins only.

@@ -14,6 +14,7 @@ import path from 'path';
 import { Pool } from 'pg';
 import { randomUUID } from 'crypto';
 import { QueueService } from '../../src/services/queueService';
+import { SubscriptionService } from '../../src/services/subscriptionService';
 import { PhysicalOutcomeService } from '../../src/services/physicalOutcomeService';
 import { AppError } from '../../src/utils/errors';
 import type { Database } from '../../src/config/database';
@@ -67,7 +68,7 @@ suiteFor()('expiry, release, physical outcome and evidence (real database)', () 
       query: (text: string, params?: unknown[]) => pool.query(text, params as never),
       getClient: () => pool.connect(),
     } as unknown as Database;
-    queue = new QueueService(adapter);
+    queue = new QueueService(adapter, new SubscriptionService(adapter));
     outcomes = new PhysicalOutcomeService(adapter);
   });
 

@@ -3,6 +3,9 @@ import { db } from '../../src/config/database';
 import { AppError } from '../../src/middleware/errorHandler';
 
 jest.mock('../../src/config/database');
+jest.mock('../../src/services/subscriptionService', () => ({
+  subscriptionService: { isKioskLocked: jest.fn().mockResolvedValue(false) },
+}));
 jest.mock('../../src/services/storageService', () => ({
   storageService: {
     getPresignedUrl: jest.fn().mockResolvedValue('https://s3.example/signed'),

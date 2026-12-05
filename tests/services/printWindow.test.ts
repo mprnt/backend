@@ -6,6 +6,9 @@ import { db as sharedDb } from '../../src/config/database';
 import env from '../../src/config/environment';
 
 jest.mock('../../src/config/database');
+jest.mock('../../src/services/subscriptionService', () => ({
+  subscriptionService: { isKioskLocked: jest.fn().mockResolvedValue(false) },
+}));
 
 const PRINTER = '7d00a3fe-55f5-4dc5-9fce-cb0ed84ee0ab';
 

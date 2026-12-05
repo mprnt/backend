@@ -9,6 +9,7 @@
 import { Pool } from 'pg';
 import { randomUUID } from 'crypto';
 import { QueueService } from '../../src/services/queueService';
+import { SubscriptionService } from '../../src/services/subscriptionService';
 import { PricingService } from '../../src/services/pricingService';
 import { KioskOfferService } from '../../src/services/kioskOfferService';
 import { PrinterLoadoutService } from '../../src/services/printerLoadoutService';
@@ -52,7 +53,7 @@ suiteFor()('paper types, loadouts and prices (real database)', () => {
       query: (text: string, params?: unknown[]) => pool.query(text, params as never),
       getClient: () => pool.connect(),
     } as unknown as Database;
-    queue = new QueueService(adapter);
+    queue = new QueueService(adapter, new SubscriptionService(adapter));
     pricing = new PricingService(adapter);
     offers = new KioskOfferService(adapter, new PricingService(adapter));
     loadouts = new PrinterLoadoutService(adapter);

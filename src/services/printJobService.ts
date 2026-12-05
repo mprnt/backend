@@ -1,3 +1,4 @@
+import { SubscriptionService, subscriptionService } from './subscriptionService';
 import { randomUUID } from 'crypto';
 import type { PoolClient } from 'pg';
 import { Database, db } from '../config/database';
@@ -66,7 +67,10 @@ interface PaperTypeRow {
 }
 
 export class PrintJobService {
-  constructor(private database: Database = db) {}
+  constructor(
+    private database: Database = db,
+    private subscriptions: Pick<SubscriptionService, 'isKioskLocked'> = subscriptionService
+  ) {}
 
   /**
    * Resolve the paper a job asks for to a catalogue row that is offered now.
@@ -107,6 +111,14 @@ export class PrintJobService {
     job: PrintJob;
     pricing: PricingResult;
   }> {
+    if (await this.subscriptions.isKioskLocked(params.kioskId)) {
+      throw new AppError(
+        'Printing is paused until the monthly software payment is made',
+        402,
+        'SUBSCRIPTION_LOCKED'
+      );
+    }
+
     const client = await this.database.getClient();
 
     try {

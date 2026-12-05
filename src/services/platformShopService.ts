@@ -1,6 +1,7 @@
 import { Database, db } from '../config/database';
 import { AppError } from '../utils/errors';
 import { PrinterLoadoutService, ShopPrinter } from './printerLoadoutService';
+import { SubscriptionService, subscriptionService, SubscriptionView } from './subscriptionService';
 
 export interface PlatformShopSummary {
   id: string;
@@ -34,6 +35,7 @@ export interface PlatformShopPrice {
 
 export interface PlatformShopOverview {
   shop: { id: string; name: string; slug: string; status: string };
+  subscription: SubscriptionView;
   printers: PlatformShopPrinter[];
   /** Prices in force now. A kiosk-level price beats the shop-level one for that kiosk. */
   currentPrices: PlatformShopPrice[];
@@ -75,7 +77,10 @@ interface LoadoutRow {
 export class PlatformShopService {
   private loadouts: PrinterLoadoutService;
 
-  constructor(private database: Database = db) {
+  constructor(
+    private database: Database = db,
+    private subscriptions: Pick<SubscriptionService, 'read'> = subscriptionService
+  ) {
     this.loadouts = new PrinterLoadoutService(database);
   }
 
@@ -167,8 +172,14 @@ export class PlatformShopService {
       effectiveFrom: r.effective_from,
     });
 
+    const subscription = await this.subscriptions.read(organizationId);
+    if (!subscription) {
+      throw new AppError('Shop not found', 404);
+    }
+
     return {
       shop: org.rows[0],
+      subscription,
       printers: printers.map((p) => ({ ...p, loadouts: byPrinter.get(p.id) ?? [] })),
       currentPrices: current.rows.map(toPrice),
       scheduledPrices: scheduled.rows.map(toPrice),

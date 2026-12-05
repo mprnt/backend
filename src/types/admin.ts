@@ -33,6 +33,8 @@ export const PERMISSIONS = {
   // A shop sets its own contact details, bank account and UPI ID. Owners only: the
   // bank details are where the shop is paid.
   SHOP_PROFILE_WRITE: 'shop:profile:write',
+  // A shop owner pays its monthly software subscription. Owners only.
+  BILLING_PAY: 'billing:pay',
   // A shop reads its own split and its share of revenue; it never writes one.
   SPLIT_READ: 'split:read',
   // A shop reads its own hardware and subscription invoices; it never writes them.
@@ -70,6 +72,7 @@ const SHOP_MANAGER: Permission[] = [
 const SHOP_OWNER: Permission[] = [
   ...SHOP_MANAGER,
   PERMISSIONS.SHOP_PROFILE_WRITE,
+  PERMISSIONS.BILLING_PAY,
   PERMISSIONS.STAFF_WRITE,
   PERMISSIONS.REFUNDS_ISSUE,
   PERMISSIONS.AUDIT_READ,
