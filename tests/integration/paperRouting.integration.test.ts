@@ -172,7 +172,7 @@ suiteFor()('paper types, loadouts and prices (real database)', () => {
       const big = await printer('BIG', { maxCopies: 50 });
       await loadout(small, 'A4_PLAIN');
       await loadout(big, 'A4_PLAIN');
-      const j = await job({ paperType: 'A4_PLAIN', copies: 20 });
+      const j = await job({ paperType: 'A4_PLAIN', copies: 8 });
 
       expect(await poll(small)).toBeNull();
       expect((await poll(big))?.jobId).toBe(j);

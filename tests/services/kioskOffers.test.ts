@@ -61,7 +61,7 @@ describe('KioskOfferService', () => {
         'A4_GLOSSY/bw',
       ]);
       const colour = offers.find((o) => o.paperType === 'A4_PLAIN' && o.colorMode === 'color');
-      expect(colour).toMatchObject({ doubleSided: true, maxCopies: 50, pricePerPage: 2 });
+      expect(colour).toMatchObject({ doubleSided: true, maxCopies: 10, pricePerPage: 2 });
       const glossy = offers.find((o) => o.paperType === 'A4_GLOSSY');
       expect(glossy).toMatchObject({ doubleSided: false, maxCopies: 10 });
     });

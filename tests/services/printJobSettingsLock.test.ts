@@ -64,7 +64,7 @@ describe('PrintJobService.updateSettings — settings lock', () => {
       ['UPDATE print_jobs', [jobRow({ total_amount: '400', base_price_per_page: '2' })]],
     ]);
 
-    await service.updateSettings({ jobId: JOB, settings: { copies: 100 } });
+    await service.updateSettings({ jobId: JOB, settings: { copies: 10 } });
 
     expect(db.sqlFor('FROM print_jobs pj')[0].sql).toContain('FOR UPDATE OF pj');
     expect(db.sqlFor('UPDATE print_jobs')).toHaveLength(1);
@@ -77,7 +77,7 @@ describe('PrintJobService.updateSettings — settings lock', () => {
     ]);
 
     const err = await service
-      .updateSettings({ jobId: JOB, settings: { copies: 100, colorMode: 'color' } })
+      .updateSettings({ jobId: JOB, settings: { copies: 10, colorMode: 'color' } })
       .catch((e: AppError) => e);
 
     expect((err as AppError).statusCode).toBe(409);
@@ -111,7 +111,7 @@ describe('PrintJobService.updateSettings — settings lock', () => {
       ['UPDATE print_jobs', [jobRow({ total_amount: '400', base_price_per_page: '2' })]],
     ]);
 
-    const res = await service.updateSettings({ jobId: JOB, settings: { copies: 100 } });
+    const res = await service.updateSettings({ jobId: JOB, settings: { copies: 10 } });
 
     expect(res.pricing.totalAmount).toBe(400);
   });

@@ -4,6 +4,7 @@ import { AppError } from '../utils/errors';
 import type { PrintSettings } from '../types/printJob';
 import { PricingService, pricingService } from './pricingService';
 import { requestedPaperTypeCode } from './paperTypes';
+import { MAX_COPIES_PER_JOB } from '../config/printLimits';
 
 /** One printable choice at a kiosk: a paper type in one colour mode, priced. */
 export interface KioskOffer {
@@ -81,7 +82,7 @@ export class KioskOfferService {
           colorMode,
           pricePerPage,
           doubleSided: able.some((p) => p.supports_double_sided),
-          maxCopies: Math.max(...able.map((p) => p.max_copies)),
+          maxCopies: Math.min(MAX_COPIES_PER_JOB, Math.max(...able.map((p) => p.max_copies))),
         });
       }
     }
