@@ -1,4 +1,5 @@
 import { SubscriptionService, subscriptionService } from './subscriptionService';
+import { SourceBundleService } from './sourceBundleService';
 import { randomUUID } from 'crypto';
 import type { PoolClient } from 'pg';
 import { Database, db } from '../config/database';
@@ -67,10 +68,14 @@ interface PaperTypeRow {
 }
 
 export class PrintJobService {
+  private sources: SourceBundleService;
+
   constructor(
     private database: Database = db,
     private subscriptions: Pick<SubscriptionService, 'isKioskLocked'> = subscriptionService
-  ) {}
+  ) {
+    this.sources = new SourceBundleService(database);
+  }
 
   /**
    * Resolve the paper a job asks for to a catalogue row that is offered now.
@@ -105,6 +110,20 @@ export class PrintJobService {
   }
 
   /**
+   * The document to print. A session with several source files prints the merged PDF
+   * built for its paper; otherwise the document the client named is used.
+   */
+  private async resolveDocumentId(params: CreatePrintJobParams): Promise<string> {
+    if (!(await this.sources.hasSources(params.sessionId))) return params.documentId;
+    const paper = await this.resolvePaperType(
+      this.database as unknown as Pick<PoolClient, 'query'>,
+      params.settings
+    );
+    const built = await this.sources.build(params.sessionId, paper.paperSize);
+    return built.documentId;
+  }
+
+  /**
    * Create a new print job
    */
   async createPrintJob(params: CreatePrintJobParams): Promise<{
@@ -118,6 +137,9 @@ export class PrintJobService {
         'SUBSCRIPTION_LOCKED'
       );
     }
+
+    // A multi-file session prints one merged PDF, built here for the chosen paper.
+    const documentId = await this.resolveDocumentId(params);
 
     const client = await this.database.getClient();
 
@@ -150,7 +172,7 @@ export class PrintJobService {
       // 2. Verify document exists and is processed
       const documentResult = await client.query<DocumentProcessingRow>(
         `SELECT id, page_count, processed FROM documents WHERE id = $1`,
-        [params.documentId]
+        [documentId]
       );
 
       if (documentResult.rows.length === 0) {
@@ -219,7 +241,7 @@ export class PrintJobService {
         [
           jobId,
           params.sessionId,
-          params.documentId,
+          documentId,
           params.kioskId,
           params.settings.colorMode,
           params.settings.pageRange,
