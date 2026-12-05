@@ -1,3 +1,4 @@
+import { sourceBundleService, BUNDLE_FILENAME } from './sourceBundleService';
 import crypto from 'crypto';
 import { Database, PoolClient, db } from '../config/database';
 import env from '../config/environment';
@@ -119,6 +120,18 @@ export class PaymentService {
     order: PaymentOrder;
     jobId: string;
   }> {
+    // A merged document is still being built in the background: wait for it before
+    // taking money, so the customer never pays for a job whose file is missing.
+    const bundle = await this.database.query<{ id: string }>(
+      `SELECT d.id FROM print_jobs pj
+         JOIN documents d ON d.id = pj.document_id
+        WHERE pj.id = $1 AND d.original_filename = $2`,
+      [params.jobId, BUNDLE_FILENAME]
+    );
+    if (bundle.rows.length > 0) {
+      await sourceBundleService.ensureBuilt(bundle.rows[0].id);
+    }
+
     const client = await this.database.getClient();
 
     try {

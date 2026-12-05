@@ -54,7 +54,9 @@ export class SourceController {
   /** GET /sessions/:sessionId/sources/preview — the merged PDF as page thumbnails. */
   async preview(req: Request, res: Response): Promise<void> {
     const session = await activeSession(req.params.sessionId);
-    const pages = await sourceBundleService.preview(session.id);
+    // ?thumbnails=0 returns only the page list, so the screen can show it at once.
+    const withThumbnails = req.query.thumbnails !== '0';
+    const pages = await sourceBundleService.preview(session.id, withThumbnails);
     res.json({ status: 'success', data: { pageCount: pages.length, pages } });
   }
 
