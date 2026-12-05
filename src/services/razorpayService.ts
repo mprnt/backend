@@ -200,6 +200,41 @@ export class RazorpayService implements IRazorpayService {
   }
 
   /**
+   * A Razorpay order for a monthly software subscription bill. The notes tell the
+   * webhook this is a subscription, not a print job.
+   */
+  async createSubscriptionOrder(params: {
+    amount: number;
+    notes: Record<string, string>;
+  }): Promise<PaymentOrder> {
+    if (this.isTestKey()) {
+      return this.createMockOrder({ jobId: params.notes.organization_id, amount: params.amount });
+    }
+
+    const body = {
+      amount: Math.round(params.amount * 100),
+      currency: 'INR',
+      receipt: `mp_sub_${params.notes.organization_id.replace(/-/g, '').slice(0, 20)}_${params.notes.bill_date.replace(/-/g, '')}`,
+      notes: params.notes,
+      payment_capture: true,
+    };
+
+    const response = (await this.request('POST', '/orders', body)) as RazorpayOrderResponse;
+
+    const order: PaymentOrder = {
+      id: crypto.randomUUID(),
+      orderId: response.id,
+      amount: response.amount / 100,
+      currency: response.currency,
+      status: 'created',
+      createdAt: new Date(response.created_at * 1000),
+    };
+    this.storeOrder(order);
+    logger.info('Subscription order created', { orderId: response.id, amount: response.amount });
+    return order;
+  }
+
+  /**
    * Create a mock payment order for local development/testing.
    * Used when RAZORPAY_KEY_ID is a placeholder or test key.
    */

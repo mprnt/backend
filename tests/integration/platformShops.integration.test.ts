@@ -5,6 +5,7 @@
 import { Pool } from 'pg';
 import { randomUUID } from 'crypto';
 import { PlatformShopService } from '../../src/services/platformShopService';
+import { SubscriptionService } from '../../src/services/subscriptionService';
 import { AppError } from '../../src/utils/errors';
 import type { Database } from '../../src/config/database';
 
@@ -31,7 +32,7 @@ suiteFor()('platform shop views (real database)', () => {
       query: (text: string, params?: unknown[]) => pool.query(text, params as never),
       getClient: () => pool.connect(),
     } as unknown as Database;
-    service = new PlatformShopService(adapter);
+    service = new PlatformShopService(adapter, new SubscriptionService(adapter));
   });
 
   afterAll(async () => {

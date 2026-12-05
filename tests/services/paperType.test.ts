@@ -3,6 +3,9 @@ import { pricingService } from '../../src/services/pricingService';
 import { scriptedDb, Rule } from '../helpers/fakeDb';
 
 jest.mock('../../src/config/database');
+jest.mock('../../src/services/subscriptionService', () => ({
+  subscriptionService: { isKioskLocked: jest.fn().mockResolvedValue(false) },
+}));
 
 const JOB = '33333333-3333-4333-8333-333333333333';
 

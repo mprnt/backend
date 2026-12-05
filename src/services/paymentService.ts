@@ -18,6 +18,7 @@ import { queueService, printWindowMinutes } from './queueService';
 import { revenueSplitService } from './revenueSplitService';
 import { kioskOfferService } from './kioskOfferService';
 import { refundService } from './refundService';
+import { subscriptionService, SUBSCRIPTION_PRODUCT } from './subscriptionService';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -323,6 +324,16 @@ export class PaymentService {
     const payment = payload.payload?.payment?.entity;
     if (!payment?.id || !payment.order_id || payment.status !== 'captured') {
       return { handled: false, event, reason: 'no_captured_payment' };
+    }
+
+    const notes = (payment as { notes?: Record<string, string> }).notes ?? {};
+    if (notes.product === SUBSCRIPTION_PRODUCT) {
+      const outcome = await subscriptionService.markPaid({
+        orderId: payment.order_id,
+        paymentId: payment.id,
+        amountRupees: (payment.amount ?? 0) / 100,
+      });
+      return { handled: outcome.updated, event, reason: outcome.reason };
     }
 
     try {

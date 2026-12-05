@@ -1,3 +1,4 @@
+import { subscriptionService } from '../services/subscriptionService';
 import { Request, Response, Router } from 'express';
 import { leadController } from '../controllers/leadController';
 import { validate } from '../middleware/validate';
@@ -79,7 +80,9 @@ router.get(
     const code = typeof req.query.kioskId === 'string' ? req.query.kioskId : undefined;
     const kiosk = code ? await sessionService.getKioskByKioskId(code) : null;
 
-    if (!kiosk || kiosk.status !== 'active') {
+    const locked = kiosk ? await subscriptionService.isKioskLocked(kiosk.id) : false;
+
+    if (!kiosk || kiosk.status !== 'active' || locked) {
       res.json({
         status: 'success',
         data: { kioskId: code ?? null, currency: 'INR', minCharge: 0, options: [] },
