@@ -3,6 +3,7 @@ import { AppError } from '../utils/errors';
 import { PrintSettings, PricingResult } from '../types/printJob';
 import logger from '../utils/logger';
 import { requestedPaperTypeCode } from './paperTypes';
+import { MAX_COPIES_PER_JOB } from '../config/printLimits';
 
 interface PriceListRow extends QueryResultRow {
   id: string;
@@ -312,8 +313,8 @@ export class PricingService {
    */
   validateSettings(settings: PrintSettings, documentPageCount: number): void {
     // Validate copies
-    if (settings.copies < 1 || settings.copies > 100) {
-      throw new AppError('Copies must be between 1 and 100', 400);
+    if (settings.copies < 1 || settings.copies > MAX_COPIES_PER_JOB) {
+      throw new AppError(`Copies must be between 1 and ${MAX_COPIES_PER_JOB}`, 400);
     }
 
     // Validate custom range if provided
@@ -367,7 +368,7 @@ export class PricingService {
       notes: [
         'Double-sided printing: Physical pages = Math.ceil(logical pages / 2)',
         'Total cost = (physical pages × copies) × price per page',
-        'Maximum 100 copies per job',
+        `Maximum ${MAX_COPIES_PER_JOB} copies per job`,
       ],
     };
   }

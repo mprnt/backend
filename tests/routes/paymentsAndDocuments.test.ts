@@ -52,7 +52,7 @@ describe('PATCH /print-jobs/:jobId/settings', () => {
     const res = await request(app)
       .patch(`${API}/print-jobs/${JOB}/settings`)
       .set('X-Session-Token', TOKEN)
-      .send({ copies: 100, colorMode: 'color' });
+      .send({ copies: 10, colorMode: 'color' });
 
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('JOB_SETTINGS_LOCKED');
