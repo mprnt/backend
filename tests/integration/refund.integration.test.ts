@@ -78,7 +78,7 @@ suiteFor()('refund (real database, stub gateway)', () => {
       [`S-${randomUUID().replace(/-/g, '').slice(0, 16)}`, kioskId]
     );
     const d = await pool.query<{ id: string }>(
-      `INSERT INTO documents (session_id, original_filename, file_size, mime_type, storage_path, page_count)
+      `INSERT INTO documents (session_id, original_filename, file_size_bytes, file_type, s3_key, page_count)
        VALUES ($1, 'r.pdf', 100, 'application/pdf', 'p', 2) RETURNING id`,
       [s.rows[0].id]
     );

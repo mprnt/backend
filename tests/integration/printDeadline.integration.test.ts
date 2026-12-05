@@ -113,9 +113,8 @@ suiteFor()('expiry, release, physical outcome and evidence (real database)', () 
       [`S-${randomUUID().replace(/-/g, '').slice(0, 16)}`]
     );
     const d = await pool.query<{ id: string }>(
-      `INSERT INTO documents (session_id, original_filename, file_size, mime_type,
-              storage_path, page_count, s3_key, file_type, file_size_bytes)
-       VALUES ($1, 'r.pdf', 1000, 'application/pdf', 'p', 3, 'k/r.pdf', 'application/pdf', 1000)
+      `INSERT INTO documents (session_id, original_filename, page_count, s3_key, file_type, file_size_bytes)
+       VALUES ($1, 'r.pdf', 3, 'k/r.pdf', 'application/pdf', 1000)
        RETURNING id`,
       [s.rows[0].id]
     );
