@@ -120,6 +120,8 @@ export class PrintJobService {
       params.settings
     );
     const built = await this.sources.prepare(params.sessionId, paper.paperSize);
+    // The price step does not wait for the merge; the order does.
+    await this.sources.ensureBuilt(built.documentId);
     return built.documentId;
   }
 
