@@ -203,6 +203,32 @@ suiteFor()('multi-file print sources (real database)', () => {
     expect(pages).toHaveLength(1);
   });
 
+  it('prepare returns the page count at once, and ensureBuilt waits until the merged file is stored', async () => {
+    await service.add(sessionId, [
+      upload('a.pdf', 'application/pdf', await pdf(2)),
+      upload('b.jpg', 'image/jpeg', await jpg()),
+    ]);
+
+    const prepared = await service.prepare(sessionId, 'a4');
+    expect(prepared.pageCount).toBe(3);
+
+    await service.ensureBuilt(prepared.documentId);
+    const rows = await pool.query<{ processed: boolean; file_size_bytes: string }>(
+      `SELECT processed, file_size_bytes FROM documents WHERE id = $1`,
+      [prepared.documentId]
+    );
+    expect(rows.rows[0].processed).toBe(true);
+    expect(Number(rows.rows[0].file_size_bytes)).toBeGreaterThan(0);
+  });
+
+  it('ensureBuilt refuses a document that was never built', async () => {
+    await expect(service.ensureBuilt('00000000-0000-4000-8000-000000000000')).rejects.toMatchObject(
+      {
+        code: 'BUNDLE_NOT_READY',
+      }
+    );
+  });
+
   it('refuses to build with no files', async () => {
     await expect(service.build(sessionId, 'a4')).rejects.toMatchObject({
       statusCode: 400,

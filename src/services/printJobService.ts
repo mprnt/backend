@@ -119,7 +119,7 @@ export class PrintJobService {
       this.database as unknown as Pick<PoolClient, 'query'>,
       params.settings
     );
-    const built = await this.sources.build(params.sessionId, paper.paperSize);
+    const built = await this.sources.prepare(params.sessionId, paper.paperSize);
     return built.documentId;
   }
 

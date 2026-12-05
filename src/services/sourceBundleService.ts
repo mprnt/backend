@@ -21,7 +21,21 @@ import {
 } from './mergeService';
 
 /** Width of each preview thumbnail, in pixels. */
-const PREVIEW_WIDTH_PX = 320;
+// Thumbnails are small: the preview shows them two to a row on a phone.
+const PREVIEW_WIDTH_PX = 240;
+// Thumbnails per source file, kept so a preview only renders files it has not seen.
+// Keyed by file id and stored key, so a new upload never reuses another file's pages.
+const PREVIEW_CACHE_LIMIT = 300;
+const previewCache = new Map<string, Buffer[]>();
+
+function cacheThumbnails(key: string, thumbs: Buffer[]): void {
+  previewCache.delete(key);
+  previewCache.set(key, thumbs);
+  if (previewCache.size > PREVIEW_CACHE_LIMIT) {
+    const oldest = previewCache.keys().next().value;
+    if (oldest !== undefined) previewCache.delete(oldest);
+  }
+}
 
 export interface PreviewPage {
   pageNumber: number;
@@ -33,6 +47,9 @@ export interface PreviewPage {
 
 /** The name of the merged PDF stored as the session's document. */
 export const BUNDLE_FILENAME = 'print-bundle.pdf';
+
+/** Background merges still running, by document id. Shared by every service instance. */
+const pendingBuilds = new Map<string, Promise<void>>();
 
 const ALLOWED_TYPES: SourceMimeType[] = ['application/pdf', 'image/png', 'image/jpeg'];
 
@@ -116,93 +133,136 @@ export class SourceBundleService {
     let nextPosition = existing.reduce((max, f) => Math.max(max, f.position), 0) + 1;
 
     const results: AddResult[] = [];
+    const fail = (index: number, code: string, message: string) => {
+      results[index] = { filename: files[index].originalname, ok: false, error: { code, message } };
+    };
 
-    for (const file of files) {
+    // Phase 1: checks that do not depend on other files.
+    const toValidate: { index: number; declared: SourceMimeType }[] = [];
+    files.forEach((file, index) => {
       const filename = file.originalname;
-      const fail = (code: string, message: string) =>
-        results.push({ filename, ok: false, error: { code, message } });
+      if (file.size > MAX_FILE_BYTES) {
+        return fail(
+          index,
+          'FILE_TOO_LARGE',
+          `${filename} is ${formatMb(file.size)}. The limit is ${formatMb(MAX_FILE_BYTES)} per file.`
+        );
+      }
+      const declared = canonicalDeclaredType(file.mimetype) as SourceMimeType;
+      if (!ALLOWED_TYPES.includes(declared)) {
+        return fail(
+          index,
+          'UNSUPPORTED_TYPE',
+          `${filename} is not a PDF, JPG or PNG file. Save it as one of those and upload it again.`
+        );
+      }
+      toValidate.push({ index, declared });
+    });
 
+    // Phase 2: read every file at once. Each check is independent, so they run in parallel.
+    const validated = await Promise.all(
+      toValidate.map(async ({ index, declared }) => {
+        const file = files[index];
+        try {
+          const pageCount = await validateSource({
+            id: 'new',
+            filename: file.originalname,
+            mimeType: declared,
+            buffer: file.buffer,
+          });
+          return { index, declared, pageCount, error: null };
+        } catch (error) {
+          if (error instanceof SourceFileError) return { index, declared, pageCount: 0, error };
+          throw error;
+        }
+      })
+    );
+
+    // Phase 3: the limits that depend on earlier files are applied in upload order.
+    const accepted: {
+      index: number;
+      declared: SourceMimeType;
+      pageCount: number;
+      position: number;
+    }[] = [];
+    for (const item of validated) {
+      const file = files[item.index];
+      const filename = file.originalname;
+      if (item.error) {
+        fail(item.index, item.error.code, item.error.message);
+        continue;
+      }
       if (count >= MAX_FILES_PER_SESSION) {
         fail(
+          item.index,
           'TOO_MANY_FILES',
           `You can print up to ${MAX_FILES_PER_SESSION} files at a time. Remove a file to add another.`
         );
         continue;
       }
-      if (file.size > MAX_FILE_BYTES) {
-        fail(
-          'FILE_TOO_LARGE',
-          `${filename} is ${formatMb(file.size)}. The limit is ${formatMb(MAX_FILE_BYTES)} per file.`
-        );
-        continue;
-      }
       if (bytes + file.size > MAX_TOTAL_BYTES) {
         fail(
+          item.index,
           'TOTAL_TOO_LARGE',
           `${filename} would take your files over ${formatMb(MAX_TOTAL_BYTES)}. Remove a file before adding it.`
         );
         continue;
       }
-
-      const declared = canonicalDeclaredType(file.mimetype) as SourceMimeType;
-      if (!ALLOWED_TYPES.includes(declared)) {
+      if (pages + item.pageCount > MAX_PAGES_PER_PRINT) {
         fail(
-          'UNSUPPORTED_TYPE',
-          `${filename} is not a PDF, JPG or PNG file. Save it as one of those and upload it again.`
-        );
-        continue;
-      }
-
-      let pageCount: number;
-      try {
-        pageCount = await validateSource({
-          id: 'new',
-          filename,
-          mimeType: declared,
-          buffer: file.buffer,
-        });
-      } catch (error) {
-        if (error instanceof SourceFileError) {
-          fail(error.code, error.message);
-          continue;
-        }
-        throw error;
-      }
-
-      if (pages + pageCount > MAX_PAGES_PER_PRINT) {
-        fail(
+          item.index,
           'TOO_MANY_PAGES',
-          `Your files would have ${pages + pageCount} pages. The limit is ${MAX_PAGES_PER_PRINT} pages per print.`
+          `Your files would have ${pages + item.pageCount} pages. The limit is ${MAX_PAGES_PER_PRINT} pages per print.`
         );
         continue;
       }
-
-      const s3Key = storageService.generateFileKey(sessionId, filename);
-      await storageService.uploadFile(s3Key, file.buffer, declared);
-
-      const inserted = await this.database.query<{ id: string }>(
-        `INSERT INTO session_source_files
-           (session_id, position, original_filename, file_type, file_size_bytes, page_count, s3_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id`,
-        [sessionId, nextPosition, filename, declared, file.size, pageCount, s3Key]
-      );
-
-      const saved: SourceFile = {
-        id: inserted.rows[0].id,
+      accepted.push({
+        index: item.index,
+        declared: item.declared,
+        pageCount: item.pageCount,
         position: nextPosition,
-        filename,
-        fileType: declared,
-        sizeBytes: file.size,
-        pageCount,
-      };
-      results.push({ filename, ok: true, file: saved });
-
+      });
       nextPosition += 1;
       count += 1;
       bytes += file.size;
-      pages += pageCount;
+      pages += item.pageCount;
     }
+
+    // Phase 4: store and record the accepted files in parallel. Positions were fixed above.
+    await Promise.all(
+      accepted.map(async (item) => {
+        const file = files[item.index];
+        const s3Key = storageService.generateFileKey(sessionId, file.originalname);
+        await storageService.uploadFile(s3Key, file.buffer, item.declared);
+        const inserted = await this.database.query<{ id: string }>(
+          `INSERT INTO session_source_files
+             (session_id, position, original_filename, file_type, file_size_bytes, page_count, s3_key)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id`,
+          [
+            sessionId,
+            item.position,
+            file.originalname,
+            item.declared,
+            file.size,
+            item.pageCount,
+            s3Key,
+          ]
+        );
+        results[item.index] = {
+          filename: file.originalname,
+          ok: true,
+          file: {
+            id: inserted.rows[0].id,
+            position: item.position,
+            filename: file.originalname,
+            fileType: item.declared,
+            sizeBytes: file.size,
+            pageCount: item.pageCount,
+          },
+        };
+      })
+    );
 
     return results;
   }
@@ -273,7 +333,11 @@ export class SourceBundleService {
    * its file. Nothing is stored and no job is made. Paper is not checked yet, because
    * the customer has not chosen one; the layout uses A4.
    */
-  async preview(sessionId: string): Promise<PreviewPage[]> {
+  /**
+   * The page list for the preview. With `withThumbnails` false, nothing is downloaded or
+   * rendered: each page is listed from the stored page counts, with no image.
+   */
+  async preview(sessionId: string, withThumbnails = true): Promise<PreviewPage[]> {
     const rows = await this.database.query<SourceRow>(
       `SELECT id, position, original_filename, file_type, file_size_bytes, page_count, s3_key
          FROM session_source_files WHERE session_id = $1 ORDER BY position`,
@@ -283,19 +347,42 @@ export class SourceBundleService {
       throw new AppError('Add at least one file to see a preview', 400, 'NO_SOURCE_FILES');
     }
 
-    const inputs: SourceInput[] = [];
-    for (const row of rows.rows) {
-      inputs.push({
-        id: row.id,
-        filename: row.original_filename,
-        mimeType: row.file_type,
-        buffer: await storageService.getFile(row.s3_key),
-      });
+    if (!withThumbnails) {
+      const quick: PreviewPage[] = [];
+      for (const row of rows.rows) {
+        for (let index = 0; index < row.page_count; index += 1) {
+          quick.push({
+            pageNumber: quick.length + 1,
+            filename: row.original_filename,
+            pageInFile: index + 1,
+            thumbnail: '',
+          });
+        }
+      }
+      return quick;
     }
 
-    let merged: Awaited<ReturnType<typeof mergeSources>>;
+    // Files are handled in parallel. A file whose thumbnails are cached is not downloaded again.
+    let perFile: { row: SourceRow; thumbs: Buffer[] }[];
     try {
-      merged = await mergeSources(inputs, 'a4', { enforcePaper: false });
+      perFile = await Promise.all(
+        rows.rows.map(async (row) => {
+          const key = `${row.id}|${row.s3_key}|${PREVIEW_WIDTH_PX}`;
+          const cached = previewCache.get(key);
+          if (cached) return { row, thumbs: cached };
+
+          const buffer = await storageService.getFile(row.s3_key);
+          // One file on its own, rendered the same way it appears in the merged PDF.
+          const single = await mergeSources(
+            [{ id: row.id, filename: row.original_filename, mimeType: row.file_type, buffer }],
+            'a4',
+            { enforcePaper: false }
+          );
+          const thumbs = await renderPdfThumbnails(single.buffer, PREVIEW_WIDTH_PX);
+          cacheThumbnails(key, thumbs);
+          return { row, thumbs };
+        })
+      );
     } catch (error) {
       if (error instanceof SourceFileError) {
         throw new AppError(error.message, 422, error.code);
@@ -303,20 +390,30 @@ export class SourceBundleService {
       throw error;
     }
 
-    const thumbnails = await renderPdfThumbnails(merged.buffer, PREVIEW_WIDTH_PX);
-    return merged.pages.map((page, index) => ({
-      pageNumber: index + 1,
-      filename: page.filename,
-      pageInFile: page.pageInFile,
-      thumbnail: `data:image/png;base64,${thumbnails[index].toString('base64')}`,
-    }));
+    const pages: PreviewPage[] = [];
+    for (const { row, thumbs } of perFile) {
+      thumbs.forEach((thumb, index) => {
+        pages.push({
+          pageNumber: pages.length + 1,
+          filename: row.original_filename,
+          pageInFile: index + 1,
+          thumbnail: `data:image/png;base64,${thumb.toString('base64')}`,
+        });
+      });
+    }
+    return pages;
   }
 
   /**
    * Merges the session's files, in order, into one PDF for the chosen paper, and
    * stores it as the session's document. Returns the document id to print.
    */
-  async build(
+  /**
+   * Records the merged document for the chosen paper and returns at once, with its page
+   * count. The merge and upload run in the background; `ensureBuilt` waits for them, and
+   * payment waits on that before any money is taken. The price never waits for the file.
+   */
+  async prepare(
     sessionId: string,
     paper: PaperSize
   ): Promise<{ documentId: string; pageCount: number }> {
@@ -337,37 +434,14 @@ export class SourceBundleService {
       throw new AppError('Add at least one file before printing', 400, 'NO_SOURCE_FILES');
     }
 
-    const totalPages = rows.rows.reduce((sum, r) => sum + r.page_count, 0);
-    if (totalPages > MAX_PAGES_PER_PRINT) {
+    const pageCount = rows.rows.reduce((sum, r) => sum + r.page_count, 0);
+    if (pageCount > MAX_PAGES_PER_PRINT) {
       throw new AppError(
-        `Your files have ${totalPages} pages. The limit is ${MAX_PAGES_PER_PRINT} pages per print.`,
+        `Your files have ${pageCount} pages. The limit is ${MAX_PAGES_PER_PRINT} pages per print.`,
         400,
         'TOO_MANY_PAGES'
       );
     }
-
-    const inputs: SourceInput[] = [];
-    for (const row of rows.rows) {
-      inputs.push({
-        id: row.id,
-        filename: row.original_filename,
-        mimeType: row.file_type,
-        buffer: await storageService.getFile(row.s3_key),
-      });
-    }
-
-    let merged: { buffer: Buffer; pageCount: number };
-    try {
-      merged = await mergeSources(inputs, paper);
-    } catch (error) {
-      if (error instanceof SourceFileError) {
-        throw new AppError(error.message, 422, error.code);
-      }
-      throw error;
-    }
-
-    const s3Key = storageService.generateFileKey(sessionId, BUNDLE_FILENAME);
-    await storageService.uploadFile(s3Key, merged.buffer, 'application/pdf');
 
     // Replace the previous build for this session. It is kept only while no job uses it.
     const previous = await this.database.query<{ s3_key: string }>(
@@ -386,22 +460,113 @@ export class SourceBundleService {
     }
 
     const documentId = crypto.randomUUID();
+    const s3Key = storageService.generateFileKey(sessionId, BUNDLE_FILENAME);
+    // Size is 0 until the merged file exists; it is set when the build finishes.
     await this.database.query(
       `INSERT INTO documents
          (id, session_id, original_filename, file_type, file_size_bytes, s3_key, page_count, processed, uploaded_at)
-       VALUES ($1, $2, $3, 'application/pdf', $4, $5, $6, true, CURRENT_TIMESTAMP)`,
-      [documentId, sessionId, BUNDLE_FILENAME, merged.buffer.length, s3Key, merged.pageCount]
+       VALUES ($1, $2, $3, 'application/pdf', 0, $4, $5, false, CURRENT_TIMESTAMP)`,
+      [documentId, sessionId, BUNDLE_FILENAME, s3Key, pageCount]
     );
 
+    const build = this.materialize(documentId, s3Key, rows.rows, paper).finally(() => {
+      pendingBuilds.delete(documentId);
+    });
+    // A failure is kept for `ensureBuilt` to report; nothing is thrown here.
+    build.catch(() => undefined);
+    pendingBuilds.set(documentId, build);
+
+    return { documentId, pageCount };
+  }
+
+  /** Merges the files in order and stores the result. Runs in the background. */
+  private async materialize(
+    documentId: string,
+    s3Key: string,
+    rows: SourceRow[],
+    paper: PaperSize
+  ): Promise<void> {
+    // Downloads run in parallel; the merge keeps the stored order.
+    const inputs: SourceInput[] = await Promise.all(
+      rows.map(async (row) => ({
+        id: row.id,
+        filename: row.original_filename,
+        mimeType: row.file_type,
+        buffer: await storageService.getFile(row.s3_key),
+      }))
+    );
+
+    let merged: { buffer: Buffer; pageCount: number };
+    try {
+      merged = await mergeSources(inputs, paper);
+    } catch (error) {
+      if (error instanceof SourceFileError) {
+        throw new AppError(error.message, 422, error.code);
+      }
+      throw error;
+    }
+
+    await storageService.uploadFile(s3Key, merged.buffer, 'application/pdf');
+
+    const updated = await this.database.query(
+      `UPDATE documents SET file_size_bytes = $2, processed = true, processed_at = CURRENT_TIMESTAMP
+        WHERE id = $1`,
+      [documentId, merged.buffer.length]
+    );
+    if (updated.rowCount === 0) {
+      // A newer build replaced this one before it finished; its file is not needed.
+      await storageService.deleteFile(s3Key).catch(() => undefined);
+      return;
+    }
+
     logger.info('Merged print document built', {
-      sessionId,
       documentId,
-      files: rows.rows.length,
+      files: rows.length,
       pageCount: merged.pageCount,
       paper,
     });
+  }
 
-    return { documentId, pageCount: merged.pageCount };
+  /**
+   * Resolves once the merged file for this document is stored. Throws if the build failed
+   * or the document is not a finished bundle. Payment calls this before taking money.
+   */
+  async ensureBuilt(documentId: string): Promise<void> {
+    const pending = pendingBuilds.get(documentId);
+    if (pending) {
+      try {
+        await pending;
+      } catch (error) {
+        if (error instanceof AppError) throw error;
+        logger.error('Merged print document failed', { documentId, error: String(error) });
+        throw new AppError(
+          'We could not prepare your document. Please review your files and try again.',
+          500,
+          'BUNDLE_NOT_READY'
+        );
+      }
+    }
+    const row = await this.database.query<{ processed: boolean }>(
+      `SELECT processed FROM documents WHERE id = $1 AND original_filename = $2`,
+      [documentId, BUNDLE_FILENAME]
+    );
+    if (row.rows.length === 0 || !row.rows[0].processed) {
+      throw new AppError(
+        'We could not prepare your document. Please review your files and try again.',
+        500,
+        'BUNDLE_NOT_READY'
+      );
+    }
+  }
+
+  /** Prepares and waits for the merged file. Used where the file is needed straight away. */
+  async build(
+    sessionId: string,
+    paper: PaperSize
+  ): Promise<{ documentId: string; pageCount: number }> {
+    const built = await this.prepare(sessionId, paper);
+    await this.ensureBuilt(built.documentId);
+    return built;
   }
 }
 
