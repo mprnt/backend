@@ -14,6 +14,7 @@ import { globalRateLimiter } from './middleware/rateLimiter';
 import { trustedProxy } from './middleware/trustedProxy';
 import sessionRoutes from './routes/sessions';
 import documentRoutes from './routes/documents';
+import sourceRoutes from './routes/sources';
 import documentRoutesStandalone from './routes/documentRoutes';
 import printJobRoutes, { sessionPrintJobRoutes } from './routes/printJobs';
 import paymentRoutes from './routes/payment';
@@ -170,6 +171,7 @@ setupSwagger(app);
 // API routes
 app.use(`/api/${env.api_version}/sessions`, sessionRoutes);
 app.use(`/api/${env.api_version}/sessions`, documentRoutes);
+app.use(`/api/${env.api_version}/sessions`, sourceRoutes);
 app.use(`/api/${env.api_version}/sessions`, sessionPrintJobRoutes);
 app.use(`/api/${env.api_version}`, printJobRoutes);
 app.use(`/api/${env.api_version}`, paymentRoutes);

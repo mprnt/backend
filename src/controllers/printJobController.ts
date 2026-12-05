@@ -1,9 +1,19 @@
 import { Request, Response } from 'express';
+import { ParamsDictionary } from 'express-serve-static-core';
 import { PrintJobService } from '../services/printJobService';
+import { sourceBundleService } from '../services/sourceBundleService';
 import { db } from '../config/database';
 import { AppError } from '../utils/errors';
 import { PrintSettings } from '../types/printJob';
 import logger from '../utils/logger';
+
+type RequestWithBody<Body> = Request<ParamsDictionary, unknown, Body>;
+
+interface PrintJobSessionRow {
+  session_id: string;
+  document_id: string | null;
+  kiosk_id: string;
+}
 
 class PrintJobController {
   private printJobService: PrintJobService;
@@ -16,14 +26,14 @@ class PrintJobController {
    * POST /api/v1/sessions/:sessionId/print-jobs
    * Create a new print job
    */
-  async createPrintJob(req: Request, res: Response): Promise<void> {
+  async createPrintJob(req: RequestWithBody<PrintSettings>, res: Response): Promise<void> {
     const { sessionId } = req.params;
-    const settings: PrintSettings = req.body;
+    const settings = req.body;
 
     logger.info('Creating print job', { sessionId, settings });
 
     // Get document and kiosk from session
-    const sessionResult = await db.query(
+    const sessionResult = await db.query<PrintJobSessionRow>(
       `SELECT ps.id AS session_id, ps.kiosk_id, d.id AS document_id
        FROM print_sessions ps
        LEFT JOIN documents d ON d.session_id = ps.id
@@ -39,13 +49,16 @@ class PrintJobController {
 
     const { session_id, document_id, kiosk_id } = sessionResult.rows[0];
 
-    if (!document_id) {
+    // A multi-file session has no document until the service merges its files,
+    // so it is let through here and the service supplies the merged document.
+    const multiFile = !document_id && (await sourceBundleService.hasSources(session_id));
+    if (!document_id && !multiFile) {
       throw new AppError('No document uploaded for this session', 400);
     }
 
     const { job, pricing } = await this.printJobService.createPrintJob({
       sessionId: session_id,
-      documentId: document_id,
+      documentId: document_id ?? '',
       kioskId: kiosk_id,
       settings,
     });
@@ -177,9 +190,9 @@ class PrintJobController {
    * PATCH /api/v1/print-jobs/:jobId/settings
    * Update print job settings
    */
-  async updateSettings(req: Request, res: Response): Promise<void> {
+  async updateSettings(req: RequestWithBody<Partial<PrintSettings>>, res: Response): Promise<void> {
     const { jobId } = req.params;
-    const settings: Partial<PrintSettings> = req.body;
+    const settings = req.body;
 
     logger.info('Updating print job settings', { jobId, settings });
 
