@@ -388,9 +388,8 @@ export class SourceBundleService {
     const documentId = crypto.randomUUID();
     await this.database.query(
       `INSERT INTO documents
-         (id, session_id, original_filename, file_type, mime_type, file_size, file_size_bytes,
-          s3_key, storage_path, page_count, processed, uploaded_at)
-       VALUES ($1, $2, $3, 'application/pdf', 'application/pdf', $4, $4, $5, $5, $6, true, CURRENT_TIMESTAMP)`,
+         (id, session_id, original_filename, file_type, file_size_bytes, s3_key, page_count, processed, uploaded_at)
+       VALUES ($1, $2, $3, 'application/pdf', $4, $5, $6, true, CURRENT_TIMESTAMP)`,
       [documentId, sessionId, BUNDLE_FILENAME, merged.buffer.length, s3Key, merged.pageCount]
     );
 
