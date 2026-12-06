@@ -71,6 +71,46 @@ export class SourceController {
     res.json({ status: 'success', data: { files: files.map(toDto) } });
   }
 
+  /** GET /sessions/:sessionId/sources/thumbnails — the first page of each file, in print order. */
+  async thumbnails(req: Request, res: Response): Promise<void> {
+    const session = await activeSession(req.params.sessionId);
+    const files = await sourceBundleService.fileThumbnails(session.id);
+    res.json({ status: 'success', data: { files } });
+  }
+
+  /**
+   * PUT /sessions/:sessionId/sources/layout
+   * body { layout: 'standard' } or { layout: 'id_card', frontId, backId }
+   */
+  async setLayout(req: Request, res: Response): Promise<void> {
+    const session = await activeSession(req.params.sessionId);
+    const body = (req.body ?? {}) as {
+      layout?: unknown;
+      frontId?: unknown;
+      backId?: unknown;
+    };
+
+    let layout: Parameters<typeof sourceBundleService.setLayout>[1];
+    if (body.layout === 'standard') {
+      layout = { kind: 'standard' };
+    } else if (
+      body.layout === 'id_card' &&
+      typeof body.frontId === 'string' &&
+      typeof body.backId === 'string'
+    ) {
+      layout = { kind: 'id_card', frontId: body.frontId, backId: body.backId };
+    } else {
+      throw new AppError(
+        "layout must be 'standard', or 'id_card' with frontId and backId",
+        400,
+        'INVALID_LAYOUT'
+      );
+    }
+
+    const files = await sourceBundleService.setLayout(session.id, layout);
+    res.json({ status: 'success', data: { files: files.map(toDto) } });
+  }
+
   /** DELETE /sessions/:sessionId/sources/:sourceId */
   async remove(req: Request, res: Response): Promise<void> {
     const session = await activeSession(req.params.sessionId);
@@ -86,6 +126,7 @@ function toDto(f: {
   fileType: string;
   sizeBytes: number;
   pageCount: number;
+  idCardSide: string | null;
 }) {
   return {
     id: f.id,
@@ -94,6 +135,7 @@ function toDto(f: {
     fileType: f.fileType,
     sizeBytes: f.sizeBytes,
     pageCount: f.pageCount,
+    idCardSide: f.idCardSide,
   };
 }
 
