@@ -4,6 +4,9 @@
 
 import { BusinessModelId } from './businessModels';
 
+/** platform = MPRNT's Razorpay account; shop = the shop's own. */
+export type PaymentMode = 'platform' | 'shop';
+
 export type AdminRole = 'super_admin' | 'owner' | 'manager' | 'viewer';
 
 export type OrganizationStatus = 'active' | 'suspended';
@@ -163,6 +166,13 @@ export interface Organization {
   status: OrganizationStatus;
   /** Commercial model, or null for partners signed up before it was recorded. */
   businessModel: BusinessModelId | null;
+  /** Whose Razorpay account takes this partner's payments. */
+  paymentMode: PaymentMode;
+  /** Note only: until when a shop is on MPRNT's account. Nothing acts on it. */
+  paymentModeUntil: string | null;
+  /** The shop's Razorpay key id (not secret). Null when the shop has not connected one. */
+  razorpayKeyId: string | null;
+  razorpayConnectedAt: Date | null;
   timezone: string;
   contactEmail: string | null;
   contactPhone: string | null;

@@ -95,8 +95,13 @@ describe('PaymentService', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
-  const build = (rules: Parameters<typeof scriptedDb>[0]) => {
-    db = scriptedDb(rules);
+  const build = (rules: Rule[] = []) => {
+    // Lookups that must not match the job row: no bundle file, a platform-account order.
+    db = scriptedDb([
+      ['JOIN documents d ON d.id = pj.document_id', []],
+      ['LEFT JOIN organizations o', [{ payment_mode: 'platform', organization_id: null }]],
+      ...rules,
+    ]);
     service = new PaymentService(db as never, gw);
   };
 
@@ -106,7 +111,7 @@ describe('PaymentService', () => {
 
       await service.createPaymentOrder({ jobId: JOB, amount: 1 });
 
-      expect(db.sqlFor('FROM print_jobs')[0].sql).toContain('FOR UPDATE');
+      expect(db.sqlFor('FOR UPDATE')[0].sql).toContain('FROM print_jobs');
       expect(gw.createOrder).toHaveBeenCalledWith(expect.objectContaining({ amount: 42.5 }));
     });
 

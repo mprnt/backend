@@ -3,6 +3,7 @@ import { AppError } from '../utils/errors';
 import { IPaymentService } from '../types/payment';
 import logger from '../utils/logger';
 import { GatewayErrorDetail, RazorpayService } from './razorpayService';
+import { OrganizationService } from './organizationService';
 
 type RefundGateway = Pick<IPaymentService, 'refundPayment'>;
 
@@ -50,20 +51,48 @@ function gatewayOf(error: unknown): GatewayErrorDetail | undefined {
 }
 
 export class RefundService {
-  private gateway?: RefundGateway;
+  /** Injected by tests. When set, every refund goes through it. */
+  private injectedGateway?: RefundGateway;
+  /** MPRNT's own account, created on first use. Kept apart from the injected gateway. */
+  private platformGateway?: RefundGateway;
 
   constructor(
     private database: Database = db,
     gateway?: RefundGateway
   ) {
-    this.gateway = gateway;
+    this.injectedGateway = gateway;
   }
 
-  private getGateway(): RefundGateway {
-    if (!this.gateway) {
-      this.gateway = new RazorpayService();
+  private getPlatformGateway(): RefundGateway {
+    if (!this.platformGateway) {
+      this.platformGateway = new RazorpayService();
     }
-    return this.gateway;
+    return this.platformGateway;
+  }
+
+  /**
+   * The Razorpay account a payment was taken on: MPRNT's for platform orders, the shop's
+   * own keys for shop orders. Stored on the order at creation, so this never depends on
+   * the shop's current mode.
+   */
+  private async gatewayForAccount(
+    collectedBy: string,
+    organizationId: string | null
+  ): Promise<RefundGateway> {
+    if (this.injectedGateway || collectedBy !== 'shop') {
+      return this.injectedGateway ?? this.getPlatformGateway();
+    }
+    const credentials = organizationId
+      ? await new OrganizationService(this.database).getRazorpayCredentials(organizationId)
+      : null;
+    if (!credentials) {
+      throw new AppError(
+        'This shop has no Razorpay account connected, so the refund cannot be sent.',
+        409,
+        'SHOP_RAZORPAY_NOT_CONNECTED'
+      );
+    }
+    return new RazorpayService(credentials);
   }
 
   /**
@@ -132,8 +161,11 @@ export class RefundService {
         order_id: string;
         amount: string;
         currency: string;
+        collected_by: string;
+        organization_id: string | null;
       }>(
-        `SELECT pt.payment_id, pt.order_id, pt.amount, pt.currency
+        `SELECT pt.payment_id, pt.order_id, pt.amount, pt.currency,
+                po.collected_by, po.organization_id
          FROM payment_transactions pt
          JOIN payment_orders po ON po.order_id = pt.order_id
          WHERE po.job_id = $1 AND pt.status = 'captured'
@@ -146,13 +178,30 @@ export class RefundService {
         throw new AppError('No captured payment found for this job', 409, 'NOT_REFUNDABLE');
       }
 
+      // Each account's money is refunded by the party that holds it. The platform
+      // refunds MPRNT-account payments; a shop refunds payments on its own account.
+      if (params.tenantId === null && captured.collected_by === 'shop') {
+        throw new AppError(
+          'This payment went to the shop’s own Razorpay account. The shop refunds it from its dashboard.',
+          403,
+          'SHOP_COLLECTS_REFUNDS'
+        );
+      }
+      if (params.tenantId !== null && captured.collected_by !== 'shop') {
+        throw new AppError(
+          'This payment went to MPRNT’s Razorpay account. MPRNT refunds it.',
+          403,
+          'PLATFORM_COLLECTS_REFUNDS'
+        );
+      }
+
+      const gateway = await this.gatewayForAccount(captured.collected_by, captured.organization_id);
+
       let result;
       try {
-        result = await this.getGateway().refundPayment(
-          captured.payment_id,
-          parseFloat(captured.amount),
-          { job_id: params.jobId }
-        );
+        result = await gateway.refundPayment(captured.payment_id, parseFloat(captured.amount), {
+          job_id: params.jobId,
+        });
       } catch (error) {
         // Keep Razorpay's own words: "invalid request sent" alone does not say
         // which field was wrong, and the admin needs to act on the reason.

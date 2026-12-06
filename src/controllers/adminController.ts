@@ -272,6 +272,31 @@ class AdminController {
   }
 
   /**
+   * Shop owner: connect the shop's own Razorpay account. Only the key id is echoed back;
+   * the secret is stored encrypted and never returned.
+   */
+  async updateOwnRazorpayKeys(
+    req: RequestWithBody<{ keyId: string; keySecret: string }>,
+    res: Response
+  ): Promise<void> {
+    const organizationId = this.ownShopId(req);
+    await organizationService.setRazorpayKeys(organizationId, {
+      keyId: req.body.keyId,
+      keySecret: req.body.keySecret,
+    });
+
+    await auditService.fromRequest(req, 'shop.razorpay_keys_updated', {
+      resourceType: 'organization',
+      resourceId: organizationId,
+      organizationId,
+      details: { keyId: req.body.keyId },
+    });
+
+    const shop = await organizationService.getOwnProfile(organizationId);
+    res.json({ status: 'success', data: shop });
+  }
+
+  /**
    * Shop owner: the shop's own bank and UPI details. The audit entry names the fields
    * changed, never their values.
    */
@@ -391,6 +416,22 @@ class AdminController {
       organizationId: org.id,
       details: req.body,
     });
+
+    if (
+      before.paymentMode !== org.paymentMode ||
+      before.paymentModeUntil !== org.paymentModeUntil
+    ) {
+      await auditService.fromRequest(req, 'organization.payment_mode_changed', {
+        resourceType: 'organization',
+        resourceId: org.id,
+        organizationId: org.id,
+        details: {
+          from: before.paymentMode,
+          to: org.paymentMode,
+          paymentModeUntil: org.paymentModeUntil,
+        },
+      });
+    }
 
     if (before.businessModel !== org.businessModel) {
       await auditService.fromRequest(req, 'organization.model_changed', {
@@ -615,6 +656,26 @@ class AdminController {
   }
 
   /** Super admin: every shop side by side for the period. */
+  /** Super admin: connect a shop's Razorpay account on its behalf. Secret never echoed. */
+  async updateOrganizationRazorpayKeys(
+    req: RequestWithBody<{ keyId: string; keySecret: string }>,
+    res: Response
+  ): Promise<void> {
+    const org = await organizationService.setRazorpayKeys(req.params.id, {
+      keyId: req.body.keyId,
+      keySecret: req.body.keySecret,
+    });
+
+    await auditService.fromRequest(req, 'organization.razorpay_keys_updated', {
+      resourceType: 'organization',
+      resourceId: org.id,
+      organizationId: org.id,
+      details: { keyId: req.body.keyId },
+    });
+
+    res.json({ status: 'success', data: org });
+  }
+
   /**
    * Super admin: set a shop's bank and UPI details on its behalf. Recorded as 'platform',
    * so the shop's own view can show that MPRNT entered them. The audit entry names the

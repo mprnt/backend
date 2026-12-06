@@ -1,6 +1,7 @@
 import request from 'supertest';
 import app from '../../src/app';
 import { adminToken, useScriptedDb } from '../helpers/http';
+import { OrganizationService } from '../../src/services/organizationService';
 
 jest.mock('../../src/config/database');
 const refundPayment = jest.fn();
@@ -135,7 +136,17 @@ describe('POST /admin/print-jobs/:jobId/refund', () => {
       ['FROM print_queue', [{ status: 'queued' }]],
       [
         'FROM payment_transactions',
-        [{ payment_id: 'pay_1', order_id: 'order_1', amount: '12.00', currency: 'INR' }],
+        // A shop refunds payments taken on its own account.
+        [
+          {
+            payment_id: 'pay_1',
+            order_id: 'order_1',
+            amount: '12.00',
+            currency: 'INR',
+            collected_by: 'shop',
+            organization_id: 'org-1',
+          },
+        ],
       ],
       [
         'INSERT INTO payment_refunds',
@@ -155,6 +166,11 @@ describe('POST /admin/print-jobs/:jobId/refund', () => {
     ] as never;
 
   beforeEach(() => {
+    // The owner's shop has its own Razorpay keys, so its refund goes through them.
+    jest.spyOn(OrganizationService.prototype, 'getRazorpayCredentials').mockResolvedValue({
+      keyId: 'rzp_test_shopkey12345',
+      keySecret: 'shop-secret-value',
+    });
     refundPayment.mockReset().mockResolvedValue({
       refundId: 'rfnd_1',
       paymentId: 'pay_1',

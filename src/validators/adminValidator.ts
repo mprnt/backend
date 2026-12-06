@@ -54,8 +54,18 @@ export const changePasswordSchema = Joi.object({
   return value;
 });
 
+/** Whose Razorpay account takes a partner's payments. Required at creation. */
+const paymentModeField = Joi.string().valid('platform', 'shop');
+/** A calendar date (YYYY-MM-DD), or null to clear. */
+const paymentModeUntilField = Joi.string()
+  .pattern(/^\d{4}-\d{2}-\d{2}$/)
+  .optional()
+  .allow(null);
+
 export const createOrganizationSchema = Joi.object({
   name: Joi.string().min(2).max(255).required(),
+  paymentMode: paymentModeField.required(),
+  paymentModeUntil: paymentModeUntilField,
   // Optional: a partner can be created before the commercial terms are signed.
   businessModel: Joi.string()
     .valid(...BUSINESS_MODEL_IDS)
@@ -69,6 +79,8 @@ export const createOrganizationSchema = Joi.object({
 
 export const updateOrganizationSchema = Joi.object({
   name: Joi.string().min(2).max(255).optional(),
+  paymentMode: paymentModeField.optional(),
+  paymentModeUntil: paymentModeUntilField,
   businessModel: Joi.string()
     .valid(...BUSINESS_MODEL_IDS)
     .optional()
@@ -180,6 +192,14 @@ export const payoutFields = {
 };
 
 export const payoutSchema = Joi.object(payoutFields).min(1).unknown(false);
+
+/** A shop's own Razorpay key pair. Key ids are rzp_test_… or rzp_live_…; the secret is not echoed back. */
+export const razorpayKeysSchema = Joi.object({
+  keyId: Joi.string()
+    .pattern(/^rzp_(test|live)_[A-Za-z0-9]{8,64}$/)
+    .required(),
+  keySecret: Joi.string().min(8).max(128).required(),
+}).unknown(false);
 
 const printerIdentifier = Joi.string()
   .pattern(/^[A-Za-z0-9_-]{3,64}$/)

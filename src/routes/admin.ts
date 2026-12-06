@@ -63,6 +63,7 @@ import {
   shopPricingSchema,
   shopContactSchema,
   payoutSchema,
+  razorpayKeysSchema,
   reportQuerySchema,
   idParamSchema,
   createKioskSchema,
@@ -170,6 +171,15 @@ router.patch(
   validate(idParamSchema, 'params'),
   validate(updateOrganizationSchema),
   h(c.updateOrganization.bind(c))
+);
+// The platform sets a shop's Razorpay keys, when the shop is on its own account.
+router.put(
+  '/organizations/:id/razorpay-keys',
+  requireSuperAdmin,
+  requirePermission(PERMISSIONS.ORGS_WRITE),
+  validate(idParamSchema, 'params'),
+  validate(razorpayKeysSchema),
+  h(c.updateOrganizationRazorpayKeys.bind(c))
 );
 // The platform sets a shop's bank and UPI on its behalf, when the shop has not.
 router.patch(
@@ -290,6 +300,12 @@ router.put(
   requirePermission(PERMISSIONS.SHOP_PROFILE_WRITE),
   validate(shopContactSchema),
   h(c.updateOwnContact.bind(c))
+);
+router.put(
+  '/shop/razorpay-keys',
+  requirePermission(PERMISSIONS.SHOP_PROFILE_WRITE),
+  validate(razorpayKeysSchema),
+  h(c.updateOwnRazorpayKeys.bind(c))
 );
 router.put(
   '/shop/payout',

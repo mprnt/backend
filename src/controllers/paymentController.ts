@@ -1,5 +1,4 @@
 import { Request, Response } from 'express';
-import env from '../config/environment';
 import { getPaymentService, paymentService } from '../services/paymentService';
 import { RazorpayService } from '../services/razorpayService';
 import { AppError } from '../utils/errors';
@@ -43,7 +42,7 @@ class PaymentController {
       status: 'success',
       message: 'Payment order created successfully',
       data: {
-        keyId: env.payment.razorpay_key_id,
+        keyId: await paymentService.checkoutKeyId(order.orderId),
         orderId: order.orderId,
         amount: order.amount,
         currency: order.currency,
@@ -136,7 +135,7 @@ class PaymentController {
       data: {
         // With the order id, enough for a resumed client (reload, rescan) to
         // reopen Razorpay Checkout instead of creating a second order.
-        keyId: env.payment.razorpay_key_id,
+        keyId: await paymentService.checkoutKeyId(order.orderId),
         orderId: order.orderId,
         amount: order.amount,
         currency: order.currency,

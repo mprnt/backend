@@ -57,6 +57,7 @@ describe('GET /admin/shop - a shop reads only its own profile', () => {
       contactPhone: null,
       contactUpdatedBy: null,
       contactUpdatedAt: null,
+      payment: { mode: 'platform', modeUntil: null, keyId: null, connectedAt: null },
       payout: {
         bankAccountHolder: null,
         bankName: null,

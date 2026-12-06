@@ -1,9 +1,16 @@
 import { Database, QueryResultRow, db } from '../config/database';
 import { AppError } from '../utils/errors';
-import { DetailsSource, Organization, OrganizationStatus, PayoutDetails } from '../types/admin';
+import {
+  DetailsSource,
+  Organization,
+  OrganizationStatus,
+  PayoutDetails,
+  PaymentMode,
+} from '../types/admin';
 import { BusinessModelId } from '../types/businessModels';
 import logger from '../utils/logger';
 import { PayoutInput, addPayoutAssignments } from './payoutDetails';
+import { decryptSecret, encryptSecret } from '../utils/payoutCrypto';
 
 interface OrganizationRow extends QueryResultRow {
   id: string;
@@ -11,6 +18,10 @@ interface OrganizationRow extends QueryResultRow {
   slug: string;
   status: OrganizationStatus;
   business_model: BusinessModelId | null;
+  payment_mode: PaymentMode;
+  payment_mode_until?: string | null;
+  razorpay_key_id?: string | null;
+  razorpay_connected_at?: Date | null;
   timezone: string;
   contact_email: string | null;
   contact_phone: string | null;
@@ -49,6 +60,15 @@ export interface ShopProfile {
   contactUpdatedAt: string | null;
   /** The bank and UPI details. The date is ISO text, as the rest of this shape is. */
   payout: Omit<PayoutDetails, 'updatedAt'> & { updatedAt: string | null };
+  /** Whose Razorpay account takes this shop's payments. */
+  payment: {
+    mode: PaymentMode;
+    /** A note: until when the shop is on MPRNT's account. Nothing acts on it. */
+    modeUntil: string | null;
+    /** The shop's own key id (not secret), or null if none is connected. */
+    keyId: string | null;
+    connectedAt: string | null;
+  };
   /** When the shop joined, as UTC ISO text (formatted in SQL, host-tz independent). */
   memberSince: string;
   fleet: { qrPoints: number; printers: number; stations: number };
@@ -63,6 +83,10 @@ export interface ShopProfile {
 }
 
 interface ShopProfileRow extends QueryResultRow {
+  payment_mode: PaymentMode | null;
+  payment_mode_until: string | null;
+  razorpay_key_id: string | null;
+  razorpay_connected_at: string | null;
   name: string;
   status: OrganizationStatus;
   timezone: string;
@@ -118,6 +142,10 @@ export class OrganizationService {
       slug: row.slug,
       status: row.status,
       businessModel: row.business_model ?? null,
+      paymentMode: row.payment_mode ?? 'platform',
+      paymentModeUntil: row.payment_mode_until ?? null,
+      razorpayKeyId: row.razorpay_key_id ?? null,
+      razorpayConnectedAt: row.razorpay_connected_at ?? null,
       timezone: row.timezone,
       contactEmail: row.contact_email,
       contactPhone: row.contact_phone,
@@ -140,6 +168,10 @@ export class OrganizationService {
 
   async create(params: {
     name: string;
+    /** Required: whose Razorpay account takes this partner's payments. */
+    paymentMode: PaymentMode;
+    /** A note for the team (YYYY-MM-DD). Nothing acts on it. */
+    paymentModeUntil?: string | null;
     businessModel?: BusinessModelId | null;
     timezone?: string;
     contactEmail?: string;
@@ -164,13 +196,15 @@ export class OrganizationService {
 
     const result = await this.database.query<OrganizationRow>(
       `INSERT INTO organizations
-         (name, slug, business_model, timezone, contact_email, contact_phone, notes)
-       VALUES ($1, $2, $3, COALESCE($4, 'Asia/Kolkata'), $5, $6, $7)
+         (name, slug, business_model, payment_mode, payment_mode_until, timezone, contact_email, contact_phone, notes)
+       VALUES ($1, $2, $3, $4, $5, COALESCE($6, 'Asia/Kolkata'), $7, $8, $9)
        RETURNING *`,
       [
         params.name,
         slug,
         params.businessModel ?? null,
+        params.paymentMode,
+        params.paymentModeUntil ?? null,
         params.timezone ?? null,
         params.contactEmail ?? null,
         params.contactPhone ?? null,
@@ -237,6 +271,10 @@ export class OrganizationService {
               o.bank_account_holder, o.bank_name, o.bank_ifsc, o.bank_account_last4, o.upi_id,
               o.payout_updated_by_scope,
               to_char(o.payout_updated_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS payout_updated_at,
+              o.payment_mode,
+              to_char(o.payment_mode_until, 'YYYY-MM-DD') AS payment_mode_until,
+              o.razorpay_key_id,
+              to_char(o.razorpay_connected_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS razorpay_connected_at,
               to_char(o.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS member_since,
               (SELECT COUNT(*) FROM kiosks k WHERE k.organization_id = o.id) AS qr_points,
               (SELECT COUNT(*) FROM printers p JOIN kiosks k ON k.id = p.kiosk_id
@@ -282,6 +320,12 @@ export class OrganizationService {
         updatedBy: r.payout_updated_by_scope,
         updatedAt: r.payout_updated_at,
       },
+      payment: {
+        mode: r.payment_mode === 'shop' ? 'shop' : 'platform',
+        modeUntil: r.payment_mode_until ?? null,
+        keyId: r.razorpay_key_id ?? null,
+        connectedAt: r.razorpay_connected_at ?? null,
+      },
       memberSince: r.member_since,
       fleet: {
         qrPoints: parseInt(r.qr_points) || 0,
@@ -325,6 +369,9 @@ export class OrganizationService {
     params: {
       name?: string;
       businessModel?: BusinessModelId | null;
+      paymentMode?: PaymentMode;
+      /** A date (YYYY-MM-DD) or null to clear. A note for the team; nothing acts on it. */
+      paymentModeUntil?: string | null;
       timezone?: string;
       /** null clears the field. */
       contactEmail?: string | null;
@@ -345,6 +392,8 @@ export class OrganizationService {
 
     assign('name', params.name);
     assign('business_model', params.businessModel);
+    assign('payment_mode', params.paymentMode);
+    assign('payment_mode_until', params.paymentModeUntil);
     assign('timezone', params.timezone);
     assign('contact_email', params.contactEmail);
     assign('contact_phone', params.contactPhone);
@@ -373,6 +422,50 @@ export class OrganizationService {
     }
 
     return this.map(result.rows[0]);
+  }
+
+  /**
+   * Stores a shop's Razorpay key id and secret for its own payments. The secret is
+   * encrypted; passing null for the key id clears both.
+   */
+  async setRazorpayKeys(
+    id: string,
+    keys: { keyId: string; keySecret: string } | null
+  ): Promise<Organization> {
+    const result = await this.database.query<OrganizationRow>(
+      `UPDATE organizations
+          SET razorpay_key_id = $2,
+              razorpay_key_secret_enc = $3,
+              razorpay_connected_at = $4,
+              updated_at = NOW()
+        WHERE id = $1 AND deleted_at IS NULL
+        RETURNING *`,
+      [
+        id,
+        keys?.keyId ?? null,
+        keys ? encryptSecret(keys.keySecret) : null,
+        keys ? new Date() : null,
+      ]
+    );
+    if (result.rows.length === 0) {
+      throw new AppError('Organization not found', 404);
+    }
+    logger.info('Shop Razorpay keys updated', { organizationId: id, connected: keys !== null });
+    return this.map(result.rows[0]);
+  }
+
+  /**
+   * The shop's own Razorpay key pair, decrypted, for the payment flow only. Null when the
+   * shop has not connected an account. Never sent back to a client.
+   */
+  async getRazorpayCredentials(id: string): Promise<{ keyId: string; keySecret: string } | null> {
+    const result = await this.database.query<{
+      razorpay_key_id: string | null;
+      razorpay_key_secret_enc: string | null;
+    }>(`SELECT razorpay_key_id, razorpay_key_secret_enc FROM organizations WHERE id = $1`, [id]);
+    const row = result.rows[0];
+    if (!row || !row.razorpay_key_id || !row.razorpay_key_secret_enc) return null;
+    return { keyId: row.razorpay_key_id, keySecret: decryptSecret(row.razorpay_key_secret_enc) };
   }
 
   /**

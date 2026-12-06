@@ -214,7 +214,7 @@ export interface DraftPayload {
     pan?: string | null;
     notes?: string | null;
   };
-  model?: { businessModel?: string };
+  model?: { businessModel?: string; paymentMode?: string; paymentModeUntil?: string | null };
   terms?: {
     partnerSharePct?: number;
     startsOn?: string | null;
@@ -327,6 +327,19 @@ export function completionProblems(payload: DraftPayload, documentKinds: string[
     problems.push({
       field: 'business.pan',
       message: 'A PAN is five letters, four digits, then a letter',
+    });
+  }
+
+  const paymentMode = payload.model?.paymentMode;
+  if (!paymentMode) {
+    problems.push({
+      field: 'model.paymentMode',
+      message: 'Choose whose Razorpay account takes the payments',
+    });
+  } else if (paymentMode !== 'platform' && paymentMode !== 'shop') {
+    problems.push({
+      field: 'model.paymentMode',
+      message: 'Choose MPRNT’s account or the shop’s own',
     });
   }
 
