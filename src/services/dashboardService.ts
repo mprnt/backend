@@ -166,6 +166,7 @@ interface AttentionQueueRow {
   kiosk_id: string;
   kiosk_name: string;
   age_seconds: number;
+  collected_by: string | null;
 }
 
 export class DashboardService {
@@ -586,7 +587,9 @@ export class DashboardService {
       `SELECT pj.id AS job_id, pj.status, pj.total_amount, pj.created_at,
               pq.status AS queue_status, pq.error_code, pq.error_message, pq.retry_count,
               k.kiosk_id, k.name AS kiosk_name,
-              EXTRACT(EPOCH FROM (NOW() - pj.created_at))::int AS age_seconds
+              EXTRACT(EPOCH FROM (NOW() - pj.created_at))::int AS age_seconds,
+              (SELECT po.collected_by FROM payment_orders po
+                WHERE po.job_id = pj.id ORDER BY po.created_at DESC LIMIT 1) AS collected_by
          FROM print_jobs pj
          JOIN kiosks k ON k.id = pj.kiosk_id
          LEFT JOIN print_queue pq ON pq.job_id = pj.id
@@ -612,6 +615,9 @@ export class DashboardService {
       // A paid job older than an hour that still has not printed is a refund
       // candidate, not a transient queue state.
       refundCandidate: r.age_seconds > env.thresholds.refund_candidate_minutes * 60,
+      // Who refunds it: MPRNT for its own account, the shop for a shop's own account.
+      // The super admin sees status for shop jobs but cannot refund them.
+      refundBy: r.collected_by === 'shop' ? 'shop' : 'platform',
     }));
   }
 

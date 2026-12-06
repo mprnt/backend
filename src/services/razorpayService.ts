@@ -100,9 +100,13 @@ export class RazorpayService implements IRazorpayService {
   // In-memory store for simulating payments during local development/testing
   private mockOrders: Map<string, PaymentOrder> = new Map();
 
-  constructor() {
-    this.apiKey = env.payment.razorpay_key_id;
-    this.apiSecret = env.payment.razorpay_key_secret;
+  /**
+   * With no arguments this uses MPrnt's keys from the environment. A shop that takes its
+   * own payments passes its own key id and secret.
+   */
+  constructor(credentials?: { keyId: string; keySecret: string }) {
+    this.apiKey = credentials?.keyId ?? env.payment.razorpay_key_id;
+    this.apiSecret = credentials?.keySecret ?? env.payment.razorpay_key_secret;
 
     if (!this.apiKey || !this.apiSecret) {
       throw new AppError('Razorpay API credentials not configured', 500);

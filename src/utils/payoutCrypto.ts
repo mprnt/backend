@@ -40,3 +40,25 @@ function keyBytes(): Buffer {
   }
   return key;
 }
+
+/**
+ * Encrypts a value a shop gives us to use at Razorpay (its key secret). Same scheme and
+ * key as the bank details. Only the payment flow decrypts it, never an API response.
+ */
+export function encryptSecret(plain: string): string {
+  return encryptAccountNumber(plain);
+}
+
+/** Reverses `encryptSecret`. Throws if the stored value was altered or the key changed. */
+export function decryptSecret(stored: string): string {
+  const [version, ivB64, tagB64, dataB64] = stored.split(':');
+  if (version !== 'v1' || !ivB64 || !tagB64 || !dataB64) {
+    throw new AppError('Stored secret is not in a known format', 500, 'SECRET_FORMAT_INVALID');
+  }
+  const decipher = crypto.createDecipheriv('aes-256-gcm', keyBytes(), Buffer.from(ivB64, 'base64'));
+  decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(dataB64, 'base64')),
+    decipher.final(),
+  ]).toString('utf8');
+}

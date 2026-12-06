@@ -29,7 +29,7 @@ const completePayload = (over: Record<string, unknown> = {}) => ({
     billingEmail: 'accounts@shree.test',
     gstRegistered: false,
   },
-  model: { businessModel: 'integration' },
+  model: { businessModel: 'integration', paymentMode: 'platform' },
   qrPoint: null,
   owner: { fullName: 'Rajesh Kumar', email: 'owner@shree.test' },
   ...over,
@@ -358,7 +358,7 @@ describe('completion', () => {
 
   it('a revenue-share partner gets its split recorded in the same completion', async () => {
     const payload = completePayload({
-      model: { businessModel: 'revenue-share' },
+      model: { businessModel: 'revenue-share', paymentMode: 'platform' },
       terms: { partnerSharePct: 35, startsOn: null, note: 'Agreed on the call' },
     });
     const db = scriptedDb(completeRules({ payload }));

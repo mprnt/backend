@@ -52,6 +52,10 @@ export const draftPatchSchema = Joi.object({
       businessModel: Joi.string()
         .valid(...BUSINESS_MODEL_IDS)
         .allow('', null),
+      paymentMode: Joi.string().valid('platform', 'shop').allow('', null),
+      paymentModeUntil: Joi.string()
+        .pattern(/^\d{4}-\d{2}-\d{2}$/)
+        .allow('', null),
     }).unknown(false),
     terms: Joi.object({
       partnerSharePct: Joi.number().min(0).max(100).precision(2).allow(null),

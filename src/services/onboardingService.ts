@@ -503,13 +503,15 @@ export class OnboardingService {
            contact_email, contact_phone, contact_name, notes,
            legal_name, trading_name, business_type,
            address_line1, address_line2, city, state, pincode,
-           gst_registered, gst_number, pan, onboarded_at, onboarded_by
+           gst_registered, gst_number, pan, onboarded_at, onboarded_by,
+           payment_mode, payment_mode_until
          ) VALUES (
            $1, $2, 'active', 'Asia/Kolkata', $3,
            $4, $5, $6, $7,
            $8, $9, $10,
            $11, $12, $13, $14, $15,
-           $16, $17, $18, NOW(), $19
+           $16, $17, $18, NOW(), $19,
+           $20, $21
          ) RETURNING id`,
         [
           b.tradingName!.trim(),
@@ -531,6 +533,8 @@ export class OnboardingService {
           gst,
           pan,
           actorId,
+          p.model!.paymentMode,
+          p.model!.paymentModeUntil || null,
         ]
       );
       const organizationId = orgResult.rows[0].id;

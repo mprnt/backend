@@ -49,7 +49,8 @@ describe('RefundService.refundJob', () => {
     service.refundJob({
       jobId: JOB,
       reason: 'printer jammed',
-      tenantId: ORG,
+      // Platform-account orders are refunded by the super admin (tenantId null).
+      tenantId: null,
       requestedBy: 'a1',
       ...over,
     });
@@ -104,7 +105,7 @@ describe('RefundService.refundJob', () => {
   it("hides another shop's job behind a 404", async () => {
     build([['FROM print_jobs WHERE id', [job({ organization_id: 'org-2' })]]]);
 
-    await expect(call()).rejects.toMatchObject({ statusCode: 404 });
+    await expect(call({ tenantId: ORG })).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it('lets a super admin (no tenant) refund any shop', async () => {

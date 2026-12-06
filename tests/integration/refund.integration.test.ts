@@ -115,7 +115,7 @@ suiteFor()('refund (real database, stub gateway)', () => {
     const result = await refunds.refundJob({
       jobId,
       reason: 'printer offline',
-      tenantId: orgId,
+      tenantId: null,
       requestedBy: null,
     });
 
@@ -150,13 +150,13 @@ suiteFor()('refund (real database, stub gateway)', () => {
     const first = await refunds.refundJob({
       jobId,
       reason: 'x',
-      tenantId: orgId,
+      tenantId: null,
       requestedBy: null,
     });
     const second = await refunds.refundJob({
       jobId,
       reason: 'x',
-      tenantId: orgId,
+      tenantId: null,
       requestedBy: null,
     });
 
@@ -168,7 +168,7 @@ suiteFor()('refund (real database, stub gateway)', () => {
     const { jobId } = await paidJob({ queueStatus: 'printing', jobStatus: 'printing' });
 
     await expect(
-      refunds.refundJob({ jobId, reason: 'x', tenantId: orgId, requestedBy: null })
+      refunds.refundJob({ jobId, reason: 'x', tenantId: null, requestedBy: null })
     ).rejects.toMatchObject({ statusCode: 409, code: 'NOT_REFUNDABLE' });
     expect(gateway.refundPayment).not.toHaveBeenCalled();
   });
@@ -178,7 +178,7 @@ suiteFor()('refund (real database, stub gateway)', () => {
     gateway.refundPayment.mockRejectedValueOnce(new Error('network down'));
 
     await expect(
-      refunds.refundJob({ jobId, reason: 'x', tenantId: orgId, requestedBy: null })
+      refunds.refundJob({ jobId, reason: 'x', tenantId: null, requestedBy: null })
     ).rejects.toMatchObject({ statusCode: 502, code: 'REFUND_FAILED' });
 
     const job = await pool.query(`SELECT payment_status, status FROM print_jobs WHERE id = $1`, [

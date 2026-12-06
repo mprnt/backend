@@ -30,7 +30,7 @@ const complete = (over: Partial<DraftPayload> = {}): DraftPayload => ({
     billingEmail: 'accounts@shree.test',
     gstRegistered: false,
   },
-  model: { businessModel: 'integration' },
+  model: { businessModel: 'integration', paymentMode: 'platform' },
   qrPoint: null,
   owner: { fullName: 'Rajesh Kumar', email: 'owner@shree.test' },
   ...over,
@@ -179,13 +179,13 @@ describe('completionProblems', () => {
   });
 
   it('a model that is not yet available is refused', () => {
-    const p = complete({ model: { businessModel: 'own-station' } });
+    const p = complete({ model: { businessModel: 'own-station', paymentMode: 'platform' } });
     expect(completionProblems(p, []).map((x) => x.field)).toContain('model.businessModel');
   });
 
   it('a 2A partner needs a share between 0 and 100, and a note of what was agreed', () => {
     const p = complete({
-      model: { businessModel: 'revenue-share' },
+      model: { businessModel: 'revenue-share', paymentMode: 'platform' },
       terms: { partnerSharePct: 140, note: '' },
     });
     const fields = completionProblems(p, []).map((x) => x.field);

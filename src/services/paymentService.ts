@@ -19,6 +19,7 @@ import { queueService, printWindowMinutes } from './queueService';
 import { revenueSplitService } from './revenueSplitService';
 import { kioskOfferService } from './kioskOfferService';
 import { refundService } from './refundService';
+import { OrganizationService } from './organizationService';
 import { subscriptionService, SUBSCRIPTION_PRODUCT } from './subscriptionService';
 
 declare global {
@@ -100,6 +101,56 @@ export class PaymentService {
       this.paymentGateway = this.injectedGateway || new RazorpayService();
     }
     return this.paymentGateway;
+  }
+
+  /**
+   * The Razorpay key ID the checkout must use for this order. An order is only payable
+   * with the key that created it, so a shop's order returns the shop's key.
+   */
+  async checkoutKeyId(orderId: string): Promise<string> {
+    const result = await this.database.query<{
+      collected_by: string;
+      organization_id: string | null;
+    }>(`SELECT collected_by, organization_id FROM payment_orders WHERE order_id = $1`, [orderId]);
+    const row = result.rows[0];
+    if (row?.collected_by === 'shop' && row.organization_id) {
+      const credentials = await new OrganizationService(this.database).getRazorpayCredentials(
+        row.organization_id
+      );
+      if (!credentials) {
+        throw new AppError(
+          'This shop has not connected its Razorpay account yet, so payment cannot start.',
+          409,
+          'SHOP_RAZORPAY_NOT_CONNECTED'
+        );
+      }
+      return credentials.keyId;
+    }
+    return env.payment.razorpay_key_id;
+  }
+
+  /**
+   * The gateway for one account: MPRNT's own for platform payments, or a shop's own keys
+   * for shop payments. An injected gateway (tests) serves every account.
+   */
+  private async gatewayForAccount(
+    collectedBy: string,
+    organizationId: string | null
+  ): Promise<IPaymentService> {
+    if (this.injectedGateway || collectedBy !== 'shop') {
+      return this.getGateway();
+    }
+    const credentials = organizationId
+      ? await new OrganizationService(this.database).getRazorpayCredentials(organizationId)
+      : null;
+    if (!credentials) {
+      throw new AppError(
+        'This shop has not connected its Razorpay account yet, so payment cannot start.',
+        409,
+        'SHOP_RAZORPAY_NOT_CONNECTED'
+      );
+    }
+    return new RazorpayService(credentials);
   }
 
   /**
@@ -208,19 +259,44 @@ export class PaymentService {
         );
       }
 
-      // 3. Create payment order via gateway, priced from the locked row
-      const order = await this.getGateway().createOrder({
+      // 3. Which account takes this job's money, fixed now and stored on the order.
+      const accountResult = await client.query<{
+        payment_mode: string | null;
+        organization_id: string | null;
+      }>(
+        `SELECT o.payment_mode, o.id AS organization_id
+           FROM print_jobs pj
+           LEFT JOIN organizations o ON o.id = pj.organization_id
+          WHERE pj.id = $1`,
+        [params.jobId]
+      );
+      const collectedBy = accountResult.rows[0]?.payment_mode === 'shop' ? 'shop' : 'platform';
+      const accountOrgId = collectedBy === 'shop' ? accountResult.rows[0].organization_id : null;
+
+      // 4. Create payment order via gateway, priced from the locked row
+      const order = await (
+        await this.gatewayForAccount(collectedBy, accountOrgId)
+      ).createOrder({
         jobId: params.jobId,
         amount: parseFloat(job.total_amount),
         currency: params.currency || 'INR',
       });
 
-      // 4. Save order to database
+      // 5. Save order to database
       await client.query(
         `INSERT INTO payment_orders (
-          id, job_id, order_id, amount, currency, status, created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
-        [order.id, params.jobId, order.orderId, order.amount, order.currency, order.status]
+          id, job_id, order_id, amount, currency, status, created_at, collected_by, organization_id
+        ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7, $8)`,
+        [
+          order.id,
+          params.jobId,
+          order.orderId,
+          order.amount,
+          order.currency,
+          order.status,
+          collectedBy,
+          accountOrgId,
+        ]
       );
 
       await client.query(
@@ -263,8 +339,21 @@ export class PaymentService {
     success: boolean;
     transaction: PaymentTransaction;
   }> {
+    // The order records which account took it; verify against that same account.
+    const accountResult = await this.database.query<{
+      collected_by: string;
+      organization_id: string | null;
+    }>(`SELECT collected_by, organization_id FROM payment_orders WHERE order_id = $1`, [
+      params.orderId,
+    ]);
+    const account = accountResult.rows[0];
+    const gateway = await this.gatewayForAccount(
+      account?.collected_by ?? 'platform',
+      account?.organization_id ?? null
+    );
+
     // Signature (and, for live keys, the gateway's captured status) first.
-    const isValid = await this.getGateway().verifyPayment(params);
+    const isValid = await gateway.verifyPayment(params);
 
     if (!isValid) {
       throw new AppError('Payment verification failed', 400);
