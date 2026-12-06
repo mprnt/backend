@@ -28,6 +28,16 @@ router.put(
   sessionTokenForSession,
   asyncHandler(sourceController.reorder.bind(sourceController))
 );
+router.get(
+  '/:sessionId/sources/thumbnails',
+  sessionTokenForSession,
+  asyncHandler(sourceController.thumbnails.bind(sourceController))
+);
+router.put(
+  '/:sessionId/sources/layout',
+  sessionTokenForSession,
+  asyncHandler(sourceController.setLayout.bind(sourceController))
+);
 router.delete(
   '/:sessionId/sources/:sourceId',
   sessionTokenForSession,

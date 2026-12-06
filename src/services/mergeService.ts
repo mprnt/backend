@@ -16,6 +16,15 @@ import { canonicalDeclaredType, sniffUploadType, SniffedType } from '../utils/fi
 /** Points per pixel for images, at the assumed 96 dpi. */
 const POINTS_PER_PIXEL = 72 / 96;
 
+/**
+ * JPEG bytes in their own memory, starting at offset 0. pdf-lib reads a JPEG from the start
+ * of the whole ArrayBuffer, so a Buffer that is a slice of a pooled block (as file reads
+ * and uploads often are) would be read from the wrong place and refused as unreadable.
+ */
+export function jpegBytes(buffer: Buffer): Uint8Array {
+  return new Uint8Array(buffer);
+}
+
 /** Paper sizes in points, portrait width x height. */
 export const PAPER_POINTS: Record<PaperSize, { width: number; height: number }> = {
   a4: { width: 595.28, height: 841.89 },
@@ -34,7 +43,8 @@ export interface SourceInput {
   buffer: Buffer;
 }
 
-export type SourceErrorCode = 'PASSWORD_PROTECTED' | 'UNREADABLE' | 'NO_PAGES' | 'PAGE_TOO_LARGE';
+export type SourceErrorCode =
+  'PASSWORD_PROTECTED' | 'UNREADABLE' | 'NO_PAGES' | 'PAGE_TOO_LARGE' | 'NOT_AN_IMAGE';
 
 /** A problem with one named file. The message is written for the customer to act on. */
 export class SourceFileError extends Error {
@@ -120,7 +130,7 @@ export async function validateSource(source: SourceInput): Promise<number> {
     if (sniffed === 'image/png') {
       await doc.embedPng(source.buffer);
     } else {
-      await doc.embedJpg(source.buffer);
+      await doc.embedJpg(jpegBytes(source.buffer));
     }
   } catch {
     throw unreadable(source);
@@ -216,7 +226,7 @@ async function embedImage(doc: PDFDocument, source: SourceInput): Promise<PDFIma
   try {
     return source.mimeType === 'image/png'
       ? await doc.embedPng(source.buffer)
-      : await doc.embedJpg(source.buffer);
+      : await doc.embedJpg(jpegBytes(source.buffer));
   } catch {
     throw unreadable(source);
   }

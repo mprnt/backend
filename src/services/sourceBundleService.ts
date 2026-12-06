@@ -19,6 +19,7 @@ import {
   SourceMimeType,
   validateSource,
 } from './mergeService';
+import { buildIdCardPage } from './idCardLayoutService';
 
 /** Width of each preview thumbnail, in pixels. */
 // Thumbnails are small: the preview shows them two to a row on a phone.
@@ -53,6 +54,9 @@ const pendingBuilds = new Map<string, Promise<void>>();
 
 const ALLOWED_TYPES: SourceMimeType[] = ['application/pdf', 'image/png', 'image/jpeg'];
 
+/** Which side of an ID card a file is, or null when it is not part of one. */
+export type IdCardSide = 'front' | 'back';
+
 export interface SourceFile {
   id: string;
   position: number;
@@ -60,7 +64,12 @@ export interface SourceFile {
   fileType: SourceMimeType;
   sizeBytes: number;
   pageCount: number;
+  idCardSide: IdCardSide | null;
 }
+
+/** Thrown when an ID card is chosen alongside other files. */
+const ID_CARD_EXTRA_FILES_MESSAGE =
+  'An ID card prints on its own. Remove the other files, or turn off the ID card layout.';
 
 export interface AddResult {
   filename: string;
@@ -77,6 +86,7 @@ interface SourceRow {
   file_size_bytes: string;
   page_count: number;
   s3_key: string;
+  id_card_side: IdCardSide | null;
 }
 
 function toSourceFile(row: SourceRow): SourceFile {
@@ -87,7 +97,31 @@ function toSourceFile(row: SourceRow): SourceFile {
     fileType: row.file_type,
     sizeBytes: Number(row.file_size_bytes),
     pageCount: row.page_count,
+    idCardSide: row.id_card_side,
   };
+}
+
+/** The front and back of an ID card, when the session's files are exactly those two sides. */
+interface IdCardPair {
+  front: SourceRow;
+  back: SourceRow;
+}
+
+function idCardPairOf(rows: SourceRow[]): IdCardPair | null {
+  const front = rows.find((r) => r.id_card_side === 'front');
+  const back = rows.find((r) => r.id_card_side === 'back');
+  return front && back ? { front, back } : null;
+}
+
+/** An ID card prints alone: no other file may be in the session. */
+function requireIdCardOnly(rows: SourceRow[]): void {
+  if (rows.length !== 2) {
+    throw new AppError(ID_CARD_EXTRA_FILES_MESSAGE, 400, 'ID_CARD_EXTRA_FILES');
+  }
+}
+
+function inputFor(row: SourceRow, buffer: Buffer): SourceInput {
+  return { id: row.id, filename: row.original_filename, mimeType: row.file_type, buffer };
 }
 
 function formatMb(bytes: number): string {
@@ -103,7 +137,7 @@ export class SourceBundleService {
 
   async list(sessionId: string): Promise<SourceFile[]> {
     const result = await this.database.query<SourceRow>(
-      `SELECT id, position, original_filename, file_type, file_size_bytes, page_count, s3_key
+      `SELECT id, position, original_filename, file_type, file_size_bytes, page_count, s3_key, id_card_side
          FROM session_source_files WHERE session_id = $1 ORDER BY position`,
       [sessionId]
     );
@@ -116,6 +150,51 @@ export class SourceBundleService {
       [sessionId]
     );
     return result.rows.length > 0;
+  }
+
+  /**
+   * Stores one file at the end of the session's order. The position is read and written
+   * in one transaction under a lock for the session, so files sent at the same time
+   * (the phone sends two at once) each get their own position.
+   */
+  private async insertAtNextPosition(
+    sessionId: string,
+    file: {
+      originalFilename: string;
+      fileType: SourceMimeType;
+      sizeBytes: number;
+      pageCount: number;
+      s3Key: string;
+    }
+  ): Promise<{ id: string; position: number }> {
+    const client = await this.database.getClient();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`sources:${sessionId}`]);
+      const result = await client.query<{ id: string; position: number }>(
+        `INSERT INTO session_source_files
+           (session_id, position, original_filename, file_type, file_size_bytes, page_count, s3_key)
+         VALUES ($1,
+                 (SELECT COALESCE(MAX(position), 0) + 1 FROM session_source_files WHERE session_id = $1),
+                 $2, $3, $4, $5, $6)
+         RETURNING id, position`,
+        [
+          sessionId,
+          file.originalFilename,
+          file.fileType,
+          file.sizeBytes,
+          file.pageCount,
+          file.s3Key,
+        ]
+      );
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   /**
@@ -234,31 +313,24 @@ export class SourceBundleService {
         const file = files[item.index];
         const s3Key = storageService.generateFileKey(sessionId, file.originalname);
         await storageService.uploadFile(s3Key, file.buffer, item.declared);
-        const inserted = await this.database.query<{ id: string }>(
-          `INSERT INTO session_source_files
-             (session_id, position, original_filename, file_type, file_size_bytes, page_count, s3_key)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id`,
-          [
-            sessionId,
-            item.position,
-            file.originalname,
-            item.declared,
-            file.size,
-            item.pageCount,
-            s3Key,
-          ]
-        );
+        const inserted = await this.insertAtNextPosition(sessionId, {
+          originalFilename: file.originalname,
+          fileType: item.declared,
+          sizeBytes: file.size,
+          pageCount: item.pageCount,
+          s3Key,
+        });
         results[item.index] = {
           filename: file.originalname,
           ok: true,
           file: {
-            id: inserted.rows[0].id,
-            position: item.position,
+            id: inserted.id,
+            position: inserted.position,
             filename: file.originalname,
             fileType: item.declared,
             sizeBytes: file.size,
             pageCount: item.pageCount,
+            idCardSide: null,
           },
         };
       })
@@ -309,6 +381,61 @@ export class SourceBundleService {
     return this.list(sessionId);
   }
 
+  /**
+   * Sets the layout for the session's files. `id_card` marks one file as the front and
+   * one as the back of an ID card; `standard` clears the marks so each file prints in turn.
+   * Both happen in one transaction, so the unique front/back constraint is never broken.
+   */
+  async setLayout(
+    sessionId: string,
+    layout: { kind: 'standard' } | { kind: 'id_card'; frontId: string; backId: string }
+  ): Promise<SourceFile[]> {
+    if (layout.kind === 'id_card') {
+      const current = await this.list(sessionId);
+      const front = current.find((f) => f.id === layout.frontId);
+      const back = current.find((f) => f.id === layout.backId);
+      if (!front || !back || layout.frontId === layout.backId) {
+        throw new AppError('Choose one front and one back from this print', 400, 'INVALID_ID_CARD');
+      }
+      for (const file of [front, back]) {
+        if (file.fileType === 'application/pdf') {
+          throw new AppError(
+            `${file.filename} is a PDF. An ID card needs a photo (PNG or JPG) of each side.`,
+            400,
+            'INVALID_ID_CARD'
+          );
+        }
+      }
+    }
+
+    const client = await this.database.getClient();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE session_source_files SET id_card_side = NULL WHERE session_id = $1`,
+        [sessionId]
+      );
+      if (layout.kind === 'id_card') {
+        await client.query(
+          `UPDATE session_source_files SET id_card_side = 'front' WHERE id = $1 AND session_id = $2`,
+          [layout.frontId, sessionId]
+        );
+        await client.query(
+          `UPDATE session_source_files SET id_card_side = 'back' WHERE id = $1 AND session_id = $2`,
+          [layout.backId, sessionId]
+        );
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    return this.list(sessionId);
+  }
+
   async remove(sessionId: string, sourceId: string): Promise<SourceFile[]> {
     const result = await this.database.query<{ s3_key: string }>(
       `DELETE FROM session_source_files WHERE id = $1 AND session_id = $2 RETURNING s3_key`,
@@ -339,12 +466,18 @@ export class SourceBundleService {
    */
   async preview(sessionId: string, withThumbnails = true): Promise<PreviewPage[]> {
     const rows = await this.database.query<SourceRow>(
-      `SELECT id, position, original_filename, file_type, file_size_bytes, page_count, s3_key
+      `SELECT id, position, original_filename, file_type, file_size_bytes, page_count, s3_key, id_card_side
          FROM session_source_files WHERE session_id = $1 ORDER BY position`,
       [sessionId]
     );
     if (rows.rows.length === 0) {
       throw new AppError('Add at least one file to see a preview', 400, 'NO_SOURCE_FILES');
+    }
+
+    const pair = idCardPairOf(rows.rows);
+    if (pair) {
+      requireIdCardOnly(rows.rows);
+      return this.previewIdCard(pair, withThumbnails);
     }
 
     if (!withThumbnails) {
@@ -362,33 +495,7 @@ export class SourceBundleService {
       return quick;
     }
 
-    // Files are handled in parallel. A file whose thumbnails are cached is not downloaded again.
-    let perFile: { row: SourceRow; thumbs: Buffer[] }[];
-    try {
-      perFile = await Promise.all(
-        rows.rows.map(async (row) => {
-          const key = `${row.id}|${row.s3_key}|${PREVIEW_WIDTH_PX}`;
-          const cached = previewCache.get(key);
-          if (cached) return { row, thumbs: cached };
-
-          const buffer = await storageService.getFile(row.s3_key);
-          // One file on its own, rendered the same way it appears in the merged PDF.
-          const single = await mergeSources(
-            [{ id: row.id, filename: row.original_filename, mimeType: row.file_type, buffer }],
-            'a4',
-            { enforcePaper: false }
-          );
-          const thumbs = await renderPdfThumbnails(single.buffer, PREVIEW_WIDTH_PX);
-          cacheThumbnails(key, thumbs);
-          return { row, thumbs };
-        })
-      );
-    } catch (error) {
-      if (error instanceof SourceFileError) {
-        throw new AppError(error.message, 422, error.code);
-      }
-      throw error;
-    }
+    const perFile = await this.thumbsFor(rows.rows);
 
     const pages: PreviewPage[] = [];
     for (const { row, thumbs } of perFile) {
@@ -426,7 +533,7 @@ export class SourceBundleService {
     }
 
     const rows = await this.database.query<SourceRow>(
-      `SELECT id, position, original_filename, file_type, file_size_bytes, page_count, s3_key
+      `SELECT id, position, original_filename, file_type, file_size_bytes, page_count, s3_key, id_card_side
          FROM session_source_files WHERE session_id = $1 ORDER BY position`,
       [sessionId]
     );
@@ -434,7 +541,10 @@ export class SourceBundleService {
       throw new AppError('Add at least one file before printing', 400, 'NO_SOURCE_FILES');
     }
 
-    const pageCount = rows.rows.reduce((sum, r) => sum + r.page_count, 0);
+    // An ID card is one page, front and back on it; any other files are refused.
+    const pair = idCardPairOf(rows.rows);
+    if (pair) requireIdCardOnly(rows.rows);
+    const pageCount = pair ? 1 : rows.rows.reduce((sum, r) => sum + r.page_count, 0);
     if (pageCount > MAX_PAGES_PER_PRINT) {
       throw new AppError(
         `Your files have ${pageCount} pages. The limit is ${MAX_PAGES_PER_PRINT} pages per print.`,
@@ -469,7 +579,7 @@ export class SourceBundleService {
       [documentId, sessionId, BUNDLE_FILENAME, s3Key, pageCount]
     );
 
-    const build = this.materialize(documentId, s3Key, rows.rows, paper).finally(() => {
+    const build = this.materialize(documentId, s3Key, rows.rows, paper, pair).finally(() => {
       pendingBuilds.delete(documentId);
     });
     // A failure is kept for `ensureBuilt` to report; nothing is thrown here.
@@ -484,21 +594,23 @@ export class SourceBundleService {
     documentId: string,
     s3Key: string,
     rows: SourceRow[],
-    paper: PaperSize
+    paper: PaperSize,
+    pair: IdCardPair | null
   ): Promise<void> {
     // Downloads run in parallel; the merge keeps the stored order.
     const inputs: SourceInput[] = await Promise.all(
-      rows.map(async (row) => ({
-        id: row.id,
-        filename: row.original_filename,
-        mimeType: row.file_type,
-        buffer: await storageService.getFile(row.s3_key),
-      }))
+      rows.map(async (row) => inputFor(row, await storageService.getFile(row.s3_key)))
     );
 
     let merged: { buffer: Buffer; pageCount: number };
     try {
-      merged = await mergeSources(inputs, paper);
+      merged = pair
+        ? await buildIdCardPage(
+            inputs.find((i) => i.id === pair.front.id)!,
+            inputs.find((i) => i.id === pair.back.id)!,
+            paper
+          )
+        : await mergeSources(inputs, paper);
     } catch (error) {
       if (error instanceof SourceFileError) {
         throw new AppError(error.message, 422, error.code);
@@ -557,6 +669,89 @@ export class SourceBundleService {
         'BUNDLE_NOT_READY'
       );
     }
+  }
+
+  /**
+   * Thumbnails of each file's pages, rendered the way the file appears on its own.
+   * Files are handled in parallel. A file whose thumbnails are cached is not downloaded again.
+   */
+  private async thumbsFor(rows: SourceRow[]): Promise<{ row: SourceRow; thumbs: Buffer[] }[]> {
+    try {
+      return await Promise.all(
+        rows.map(async (row) => {
+          const key = `${row.id}|${row.s3_key}|${PREVIEW_WIDTH_PX}`;
+          const cached = previewCache.get(key);
+          if (cached) return { row, thumbs: cached };
+
+          const buffer = await storageService.getFile(row.s3_key);
+          // One file on its own, rendered the same way it appears in the merged PDF.
+          const single = await mergeSources([inputFor(row, buffer)], 'a4', { enforcePaper: false });
+          const thumbs = await renderPdfThumbnails(single.buffer, PREVIEW_WIDTH_PX);
+          cacheThumbnails(key, thumbs);
+          return { row, thumbs };
+        })
+      );
+    } catch (error) {
+      if (error instanceof SourceFileError) {
+        throw new AppError(error.message, 422, error.code);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The first page of each file as a thumbnail, whatever the layout. The arrange screen
+   * uses these to show each photo, even while the ID card layout is on.
+   */
+  async fileThumbnails(
+    sessionId: string
+  ): Promise<{ sourceId: string; filename: string; thumbnail: string }[]> {
+    const rows = await this.database.query<SourceRow>(
+      `SELECT id, position, original_filename, file_type, file_size_bytes, page_count, s3_key, id_card_side
+         FROM session_source_files WHERE session_id = $1 ORDER BY position`,
+      [sessionId]
+    );
+    const perFile = await this.thumbsFor(rows.rows);
+    return perFile.map(({ row, thumbs }) => ({
+      sourceId: row.id,
+      filename: row.original_filename,
+      thumbnail: thumbs[0] ? `data:image/png;base64,${thumbs[0].toString('base64')}` : '',
+    }));
+  }
+
+  /** The ID card as one preview page, rendered the way it will print on A4. */
+  private async previewIdCard(pair: IdCardPair, withThumbnails: boolean): Promise<PreviewPage[]> {
+    const label = `ID card: ${pair.front.original_filename} and ${pair.back.original_filename}`;
+    if (!withThumbnails) {
+      return [{ pageNumber: 1, filename: label, pageInFile: 1, thumbnail: '' }];
+    }
+
+    const [frontBuffer, backBuffer] = await Promise.all([
+      storageService.getFile(pair.front.s3_key),
+      storageService.getFile(pair.back.s3_key),
+    ]);
+    let card: { buffer: Buffer };
+    try {
+      card = await buildIdCardPage(
+        inputFor(pair.front, frontBuffer),
+        inputFor(pair.back, backBuffer),
+        'a4'
+      );
+    } catch (error) {
+      if (error instanceof SourceFileError) {
+        throw new AppError(error.message, 422, error.code);
+      }
+      throw error;
+    }
+    const [thumb] = await renderPdfThumbnails(card.buffer, PREVIEW_WIDTH_PX);
+    return [
+      {
+        pageNumber: 1,
+        filename: label,
+        pageInFile: 1,
+        thumbnail: `data:image/png;base64,${thumb.toString('base64')}`,
+      },
+    ];
   }
 
   /** Prepares and waits for the merged file. Used where the file is needed straight away. */
