@@ -11,6 +11,7 @@ import { BusinessModelId } from '../types/businessModels';
 import logger from '../utils/logger';
 import { PayoutInput, addPayoutAssignments } from './payoutDetails';
 import { decryptSecret, encryptSecret } from '../utils/payoutCrypto';
+import env from '../config/environment';
 import { RazorpayService } from './razorpayService';
 
 interface OrganizationRow extends QueryResultRow {
@@ -435,6 +436,15 @@ export class OrganizationService {
   ): Promise<Organization> {
     // A pair is only stored once Razorpay has accepted it, so a bad pair never replaces a working one.
     if (keys) {
+      // MPRNT's own key pair lives only on the server. A shop saved with it would share
+      // MPRNT's Razorpay account, so generating or replacing either pair could break the other.
+      if (keys.keyId === env.payment.razorpay_key_id) {
+        throw new AppError(
+          "This is MPRNT's own Razorpay key. A shop needs a key pair from its own Razorpay account.",
+          400,
+          'RAZORPAY_KEY_IS_PLATFORM'
+        );
+      }
       await new RazorpayService(keys).verifyCredentials();
     }
     const result = await this.database.query<OrganizationRow>(
