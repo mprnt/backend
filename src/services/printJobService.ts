@@ -140,6 +140,17 @@ export class PrintJobService {
       );
     }
 
+    // The session already has a job: an earlier attempt whose response the app lost. Update
+    // that job with these settings rather than refusing, so a retry gets the current price.
+    // updateSettings still refuses once the job is paid or an order is open.
+    const existing = await this.database.query<{ id: string }>(
+      `SELECT id FROM print_jobs WHERE session_id = $1 ORDER BY created_at DESC LIMIT 1`,
+      [params.sessionId]
+    );
+    if (existing.rows.length > 0) {
+      return this.updateSettings({ jobId: existing.rows[0].id, settings: params.settings });
+    }
+
     // A multi-file session prints one merged PDF, built here for the chosen paper.
     const documentId = await this.resolveDocumentId(params);
 
