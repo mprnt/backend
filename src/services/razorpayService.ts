@@ -113,6 +113,32 @@ export class RazorpayService implements IRazorpayService {
     }
   }
 
+  /**
+   * Asks Razorpay whether this key pair is accepted, before it is saved anywhere. A pair
+   * Razorpay rejects (401) is refused with a clear message; any other failure means the
+   * check could not be made, so the save is refused too rather than storing an unknown pair.
+   */
+  async verifyCredentials(): Promise<void> {
+    try {
+      await this.request('GET', '/payments?count=1');
+    } catch (error) {
+      const status = (error as { statusCode?: number }).statusCode;
+      if (status === 401) {
+        throw new AppError(
+          'Razorpay did not accept this Key ID and Key Secret. Check that both come from the same key pair in the Razorpay dashboard.',
+          400,
+          'RAZORPAY_KEYS_REJECTED'
+        );
+      }
+      logger.error('Could not verify Razorpay keys', { status, error: String(error) });
+      throw new AppError(
+        'Could not reach Razorpay to check these keys. Please try again in a moment.',
+        503,
+        'RAZORPAY_UNREACHABLE'
+      );
+    }
+  }
+
   private request(method: string, endpoint: string, body?: unknown): Promise<unknown> {
     const auth = Buffer.from(`${this.apiKey}:${this.apiSecret}`).toString('base64');
 
