@@ -28,6 +28,14 @@ const SHOP_KEY_SECRET = 'shop-secret-value-987';
 
 suiteFor()('payment account per partner (real database)', () => {
   let pool: Pool;
+
+  // The keys here are made up; Razorpay is not called. Acceptance is checked separately.
+  beforeAll(() => {
+    jest.spyOn(RazorpayService.prototype, 'verifyCredentials').mockResolvedValue(undefined);
+  });
+  afterAll(() => {
+    jest.restoreAllMocks();
+  });
   let adapter: Database;
   let organizations: OrganizationService;
   let savedKey: string | null;

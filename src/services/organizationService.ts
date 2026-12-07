@@ -11,6 +11,7 @@ import { BusinessModelId } from '../types/businessModels';
 import logger from '../utils/logger';
 import { PayoutInput, addPayoutAssignments } from './payoutDetails';
 import { decryptSecret, encryptSecret } from '../utils/payoutCrypto';
+import { RazorpayService } from './razorpayService';
 
 interface OrganizationRow extends QueryResultRow {
   id: string;
@@ -432,6 +433,10 @@ export class OrganizationService {
     id: string,
     keys: { keyId: string; keySecret: string } | null
   ): Promise<Organization> {
+    // A pair is only stored once Razorpay has accepted it, so a bad pair never replaces a working one.
+    if (keys) {
+      await new RazorpayService(keys).verifyCredentials();
+    }
     const result = await this.database.query<OrganizationRow>(
       `UPDATE organizations
           SET razorpay_key_id = $2,

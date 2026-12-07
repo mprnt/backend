@@ -272,6 +272,13 @@ export class PaymentService {
       );
       const collectedBy = accountResult.rows[0]?.payment_mode === 'shop' ? 'shop' : 'platform';
       const accountOrgId = collectedBy === 'shop' ? accountResult.rows[0].organization_id : null;
+      // Which Razorpay account this order uses. Logged so a failure can be traced to the right keys.
+      logger.info('Payment account chosen', {
+        jobId: params.jobId,
+        collectedBy,
+        organizationId: accountOrgId,
+        keySource: collectedBy === 'shop' ? 'shop saved keys' : 'platform env keys',
+      });
 
       // 4. Create payment order via gateway, priced from the locked row
       const order = await (

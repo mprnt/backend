@@ -1,5 +1,5 @@
 import { SubscriptionService, subscriptionService } from './subscriptionService';
-import { SourceBundleService } from './sourceBundleService';
+import { SourceBundleService, BUNDLE_FILENAME } from './sourceBundleService';
 import { randomUUID } from 'crypto';
 import type { PoolClient } from 'pg';
 import { Database, db } from '../config/database';
@@ -59,6 +59,7 @@ interface SessionStatusRow {
 interface DocumentProcessingRow {
   page_count: number | null;
   processed: boolean;
+  original_filename: string;
 }
 
 interface PaperTypeRow {
@@ -120,8 +121,6 @@ export class PrintJobService {
       params.settings
     );
     const built = await this.sources.prepare(params.sessionId, paper.paperSize);
-    // The price step does not wait for the merge; the order does.
-    await this.sources.ensureBuilt(built.documentId);
     return built.documentId;
   }
 
@@ -184,7 +183,7 @@ export class PrintJobService {
 
       // 2. Verify document exists and is processed
       const documentResult = await client.query<DocumentProcessingRow>(
-        `SELECT id, page_count, processed FROM documents WHERE id = $1`,
+        `SELECT id, page_count, processed, original_filename FROM documents WHERE id = $1`,
         [documentId]
       );
 
@@ -194,7 +193,9 @@ export class PrintJobService {
 
       const document = documentResult.rows[0];
 
-      if (!document.processed || document.page_count === null) {
+      // A merged bundle is priced from its page count while it is still being built; payment waits for the build.
+      const merging = document.original_filename === BUNDLE_FILENAME;
+      if ((!merging && !document.processed) || document.page_count === null) {
         throw new AppError(
           'Document is still processing. Please try again once processing is complete.',
           400
