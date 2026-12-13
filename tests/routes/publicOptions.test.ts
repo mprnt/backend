@@ -33,6 +33,7 @@ describe('GET /public/options', () => {
         'FROM price_lists pl',
         [{ id: 'pl1', bw_per_page: '2', color_per_page: '5', min_charge: '1', source: 'platform' }],
       ],
+      ['organizations o', [{ cash_enabled: true, cash_max_amount: '500' }]],
     ]);
     jest
       .spyOn(pricingService, 'resolveRate')
@@ -57,6 +58,7 @@ describe('GET /public/options', () => {
           maxCopies: 10,
         },
       ],
+      cash: { enabled: true, maxAmount: 500 },
     });
   });
 

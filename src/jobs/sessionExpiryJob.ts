@@ -1,6 +1,25 @@
 import { db } from '../config/database';
+import { cashPaymentService } from '../services/cashPaymentService';
 import logger from '../utils/logger';
 import { withAdvisoryLock, LOCKS } from '../utils/advisoryLock';
+
+// Cash orders still waiting after their window are closed on the same tick, so the shop's
+// screen drops them. A failure here must not stop the session sweep.
+async function closeWaitingCashOrders(): Promise<void> {
+  try {
+    const closed = await cashPaymentService.expireStale();
+    if (closed > 0) logger.info('Closed waiting cash orders', { closed });
+  } catch (error) {
+    logger.error('Cash order expiry failed', {
+      error: error instanceof Error ? error.message : error,
+    });
+  }
+}
+
+async function sweepWithCash(): Promise<{ expiredCount: number; documentsDeleted: number }> {
+  await closeWaitingCashOrders();
+  return processSessionExpiry();
+}
 
 /**
  * Process expired sessions
@@ -168,7 +187,7 @@ let timer: NodeJS.Timeout | undefined;
  */
 export async function runSessionExpiry(): Promise<void> {
   try {
-    await withAdvisoryLock(LOCKS.SESSION_EXPIRY, processSessionExpiry);
+    await withAdvisoryLock(LOCKS.SESSION_EXPIRY, sweepWithCash);
   } catch (error) {
     logger.error('Session expiry sweep failed', {
       error: error instanceof Error ? error.message : error,
@@ -210,5 +229,5 @@ export async function triggerSessionExpiry(): Promise<{
   documentsDeleted: number;
 } | null> {
   logger.info('Manually triggering session expiry job');
-  return withAdvisoryLock(LOCKS.SESSION_EXPIRY, processSessionExpiry);
+  return withAdvisoryLock(LOCKS.SESSION_EXPIRY, sweepWithCash);
 }

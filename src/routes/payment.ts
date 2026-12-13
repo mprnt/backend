@@ -1,5 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { paymentController } from '../controllers/paymentController';
+import { cashCustomerController } from '../controllers/cashApprovalController';
 import { validate } from '../middleware/validate';
 import env, { allowsDevelopmentEndpoints } from '../config/environment';
 import { AppError } from '../utils/errors';
@@ -460,6 +461,19 @@ router.post(
   validate(simulatePaymentSchema, 'body'),
   sessionTokenForOrder,
   asyncHandler(paymentController.simulateFailure.bind(paymentController))
+);
+
+// Cash at the counter. The customer starts it, can leave the waiting screen, and checks status
+// through the existing status route.
+router.post(
+  '/print-jobs/:jobId/payment/cash',
+  sessionTokenForJob,
+  asyncHandler(cashCustomerController.createOrder.bind(cashCustomerController))
+);
+router.post(
+  '/payment/order/:orderId/cancel',
+  sessionTokenForOrder,
+  asyncHandler(cashCustomerController.cancelOrder.bind(cashCustomerController))
 );
 
 export default router;

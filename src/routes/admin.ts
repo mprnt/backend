@@ -25,6 +25,7 @@ import {
   setPriceGridSchema,
 } from '../validators/shopOperationsValidator';
 import { refundController } from '../controllers/refundController';
+import { cashApprovalController } from '../controllers/cashApprovalController';
 import { physicalOutcomeController } from '../controllers/physicalOutcomeController';
 import { jobIdParamSchema } from '../validators/queueValidator';
 import { operatorOutcomeSchema } from '../validators/physicalOutcomeValidator';
@@ -62,6 +63,8 @@ import {
   createPriceListSchema,
   shopPricingSchema,
   shopContactSchema,
+  cashSettingsSchema,
+  cashRejectSchema,
   payoutSchema,
   razorpayKeysSchema,
   reportQuerySchema,
@@ -293,6 +296,37 @@ router.get('/permissions', h(c.listPermissionCatalogue.bind(c)));
 // nothing from the request at all - the shop is the principal's own.
 // ---------------------------------------------------------------------------
 router.get('/shop', requirePermission(PERMISSIONS.REPORTS_READ), h(c.getShop.bind(c)));
+// Cash at the counter. Any staff login at the shop can approve or reject a waiting order: the
+// cash is the shop's, and every decision is recorded against the person who made it.
+router.get(
+  '/shop/cash-approvals',
+  requirePermission(PERMISSIONS.CASH_APPROVE),
+  h(cashApprovalController.list.bind(cashApprovalController))
+);
+router.get(
+  '/shop/cash-approvals/stream',
+  requirePermission(PERMISSIONS.CASH_APPROVE),
+  cashApprovalController.stream.bind(cashApprovalController)
+);
+router.post(
+  '/shop/cash-approvals/:orderId/approve',
+  requirePermission(PERMISSIONS.CASH_APPROVE),
+  h(cashApprovalController.approve.bind(cashApprovalController))
+);
+router.post(
+  '/shop/cash-approvals/:orderId/reject',
+  requirePermission(PERMISSIONS.CASH_APPROVE),
+  validate(cashRejectSchema),
+  h(cashApprovalController.reject.bind(cashApprovalController))
+);
+// The shop turns cash on or off and sets its limit. Owners only.
+router.put(
+  '/shop/cash-settings',
+  requirePermission(PERMISSIONS.SHOP_PROFILE_WRITE),
+  validate(cashSettingsSchema),
+  h(cashApprovalController.updateSettings.bind(cashApprovalController))
+);
+
 // The shop writes its own contact details, bank and UPI (owners), and its own rates
 // (owners and managers). Each writes only to the caller's shop, as getShop reads only it.
 router.put(

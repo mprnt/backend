@@ -9,6 +9,7 @@ import { scheduleDocumentSweep, stopDocumentSweep, documentsInFlight } from './j
 import { scheduleBillingJob, stopBillingJob } from './jobs/billingJob';
 import { scheduleOnboardingSweep, stopOnboardingSweep } from './jobs/onboardingJob';
 import { websocketService } from './services/websocketService';
+import { cashApprovalEvents } from './services/cashApprovalEvents';
 
 const PORT = env.port;
 
@@ -30,6 +31,12 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   scheduleDailyStatsRollup();
   scheduleBillingJob();
   scheduleOnboardingSweep();
+  // Live cash approval updates for shop screens. One listener per process.
+  cashApprovalEvents
+    .start(env.database.url)
+    .catch((error) =>
+      logger.error('Cash approval listener failed to start', { error: String(error) })
+    );
   logger.info('⏰ Background jobs started');
 });
 
@@ -61,6 +68,7 @@ const gracefulShutdown = async (signal: string) => {
   stopDailyStatsRollup();
   stopBillingJob();
   stopOnboardingSweep();
+  await cashApprovalEvents.stop();
 
   await new Promise<void>((resolve) => server.close(() => resolve()));
   logger.info('HTTP server closed');

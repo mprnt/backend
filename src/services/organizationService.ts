@@ -426,6 +426,22 @@ export class OrganizationService {
     return this.map(result.rows[0]);
   }
 
+  /** The shop turns cash on or off and sets the most one cash order may be for. */
+  async setCashSettings(
+    id: string,
+    settings: { enabled: boolean; maxAmount: number }
+  ): Promise<void> {
+    const result = await this.database.query(
+      `UPDATE organizations
+          SET cash_enabled = $2, cash_max_amount = $3, updated_at = NOW()
+        WHERE id = $1 AND deleted_at IS NULL`,
+      [id, settings.enabled, settings.maxAmount]
+    );
+    if (result.rowCount === 0) {
+      throw new AppError('Shop not found', 404);
+    }
+  }
+
   /**
    * Stores a shop's Razorpay key id and secret for its own payments. The secret is
    * encrypted; passing null for the key id clears both.

@@ -30,12 +30,6 @@ suiteFor()('payment account per partner (real database)', () => {
   let pool: Pool;
 
   // The keys here are made up; Razorpay is not called. Acceptance is checked separately.
-  beforeAll(() => {
-    jest.spyOn(RazorpayService.prototype, 'verifyCredentials').mockResolvedValue(undefined);
-  });
-  afterAll(() => {
-    jest.restoreAllMocks();
-  });
   let adapter: Database;
   let organizations: OrganizationService;
   let savedKey: string | null;
@@ -59,6 +53,7 @@ suiteFor()('payment account per partner (real database)', () => {
 
   beforeEach(async () => {
     jest.restoreAllMocks();
+    jest.spyOn(RazorpayService.prototype, 'verifyCredentials').mockResolvedValue(undefined);
     await pool.query(`TRUNCATE payment_refunds, payment_transactions, payment_orders, payments,
         print_physical_evidence, print_attempts, print_queue, print_jobs, documents,
         print_sessions, printer_paper_loadouts, shop_price_rules, printers, kiosks
