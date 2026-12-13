@@ -882,10 +882,11 @@ class AdminController {
     const f = reportFilters(req);
     const range = await dashboardService.resolveRange(f.organizationId, f.period, f.from, f.to);
 
-    const { rows, total } = await dashboardService.listSessions({
+    const { rows, total, totals } = await dashboardService.listSessions({
       ...f,
       ...range,
       status: req.query.status as string | undefined,
+      method: req.query.method as string | undefined,
       limit: Number(req.query.limit) || 50,
       offset: Number(req.query.offset) || 0,
     });
@@ -895,6 +896,7 @@ class AdminController {
       data: {
         range,
         total,
+        totals,
         limit: Number(req.query.limit) || 50,
         offset: Number(req.query.offset) || 0,
         sessions: rows,

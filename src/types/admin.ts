@@ -50,11 +50,14 @@ export const PERMISSIONS = {
   STAFF_WRITE: 'staff:write',
   AUDIT_READ: 'audit:read',
   EXPORT_DATA: 'export:data',
+  // Approve or reject a cash order waiting at the counter. Every staff role, by design.
+  CASH_APPROVE: 'cash:approve',
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
 
 const SHOP_VIEWER: Permission[] = [
+  PERMISSIONS.CASH_APPROVE,
   PERMISSIONS.REPORTS_READ,
   PERMISSIONS.SESSIONS_READ,
   PERMISSIONS.PRICING_READ,

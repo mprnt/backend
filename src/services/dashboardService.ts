@@ -87,6 +87,13 @@ interface KioskBreakdownRow {
   pages: DatabaseNumber;
 }
 
+// The payment that actually took the job: the latest captured order, online or cash.
+const LATERAL = `LEFT JOIN LATERAL (
+  SELECT po.method FROM payment_orders po
+   WHERE po.job_id = pj.id AND po.status = 'captured'
+   ORDER BY po.created_at DESC LIMIT 1
+) pm ON TRUE`;
+
 interface DashboardSessionDbRow {
   job_id: string;
   session_code: string | null;
@@ -107,10 +114,13 @@ interface DashboardSessionDbRow {
   print_duration_seconds: number | null;
   printer_id: string | null;
   printer_name: string | null;
+  payment_method: string | null;
 }
 
 interface DashboardSession {
   jobId: string;
+  /** How the job was paid: online through the gateway, or cash at the counter. Null if unpaid. */
+  paymentMethod: 'online' | 'cash' | null;
   sessionCode: string | null;
   kiosk: { code: string; name: string };
   printer: { id: string; name: string | null } | null;
@@ -423,8 +433,17 @@ export class DashboardService {
    * cost and whether it printed — not what the customer was printing.
    */
   async listSessions(
-    filters: DashboardFilters & { status?: string; limit?: number; offset?: number }
-  ): Promise<{ rows: DashboardSession[]; total: number }> {
+    filters: DashboardFilters & {
+      status?: string;
+      method?: string;
+      limit?: number;
+      offset?: number;
+    }
+  ): Promise<{
+    rows: DashboardSession[];
+    total: number;
+    totals: { online: { count: number; amount: number }; cash: { count: number; amount: number } };
+  }> {
     const tz = await this.getTimezone(filters.organizationId);
     const { where, args } = this.scope(filters, tz);
 
@@ -434,6 +453,11 @@ export class DashboardService {
     if (filters.status) {
       listArgs.push(filters.status);
       conditions.push(`pj.status = $${listArgs.length}`);
+    }
+
+    if (filters.method === 'online' || filters.method === 'cash') {
+      listArgs.push(filters.method);
+      conditions.push(`pm.method = $${listArgs.length}`);
     }
 
     const finalWhere = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -451,12 +475,17 @@ export class DashboardService {
                pj.total_pages, pj.printed_pages, pj.total_amount,
                pj.base_price_per_page, pj.error_message,
                pj.print_duration_seconds,
-               p.printer_id, p.name AS printer_name
+               p.printer_id, p.name AS printer_name, pm.method AS payment_method
           FROM print_jobs pj
           JOIN kiosks k          ON k.id = pj.kiosk_id
           LEFT JOIN print_sessions ps ON ps.id = pj.session_id
           LEFT JOIN print_queue pq    ON pq.job_id = pj.id
           LEFT JOIN printers p        ON p.id = pq.printer_id
+          LEFT JOIN LATERAL (
+            SELECT po.method FROM payment_orders po
+             WHERE po.job_id = pj.id AND po.status = 'captured'
+             ORDER BY po.created_at DESC LIMIT 1
+          ) pm ON TRUE
           ${finalWhere}
          ORDER BY pj.created_at DESC
          LIMIT ${limit} OFFSET ${offset}
@@ -469,14 +498,41 @@ export class DashboardService {
         SELECT COUNT(*) AS total
           FROM print_jobs pj
           JOIN kiosks k ON k.id = pj.kiosk_id
+          LEFT JOIN LATERAL (
+            SELECT po.method FROM payment_orders po
+             WHERE po.job_id = pj.id AND po.status = 'captured'
+             ORDER BY po.created_at DESC LIMIT 1
+          ) pm ON TRUE
           ${finalWhere}
       `),
       listArgs
     );
 
+    // Split of what was paid in this filter (not just this page), by method.
+    const split = await this.database.query<{ method: string; n: string; amount: string }>(
+      this.q(`
+        SELECT pm.method, COUNT(*) AS n, COALESCE(SUM(pj.total_amount), 0) AS amount
+          FROM print_jobs pj
+          JOIN kiosks k ON k.id = pj.kiosk_id
+          ${LATERAL}
+          ${finalWhere ? finalWhere + ' AND' : 'WHERE'} pm.method IS NOT NULL
+         GROUP BY pm.method
+      `),
+      listArgs
+    );
+    const totals = { online: { count: 0, amount: 0 }, cash: { count: 0, amount: 0 } };
+    for (const row of split.rows) {
+      if (row.method === 'online' || row.method === 'cash') {
+        totals[row.method] = { count: parseInt(row.n) || 0, amount: Number(row.amount) || 0 };
+      }
+    }
+
     return {
+      totals,
       rows: rows.rows.map((r) => ({
         jobId: r.job_id,
+        paymentMethod:
+          r.payment_method === 'cash' ? 'cash' : r.payment_method === 'online' ? 'online' : null,
         sessionCode: r.session_code,
         kiosk: { code: r.kiosk_id, name: r.kiosk_name },
         printer: r.printer_id ? { id: r.printer_id, name: r.printer_name } : null,

@@ -163,8 +163,9 @@ export class RefundService {
         currency: string;
         collected_by: string;
         organization_id: string | null;
+        method: string;
       }>(
-        `SELECT pt.payment_id, pt.order_id, pt.amount, pt.currency,
+        `SELECT pt.payment_id, pt.order_id, pt.amount, pt.currency, pt.method,
                 po.collected_by, po.organization_id
          FROM payment_transactions pt
          JOIN payment_orders po ON po.order_id = pt.order_id
@@ -176,6 +177,15 @@ export class RefundService {
       const captured = payment.rows[0];
       if (!captured) {
         throw new AppError('No captured payment found for this job', 409, 'NOT_REFUNDABLE');
+      }
+      // Cash never went through a gateway, so there is nothing for Razorpay to refund. The shop
+      // returns the cash at the counter.
+      if (captured.method === 'cash') {
+        throw new AppError(
+          'This job was paid in cash at the counter. Return the cash to the customer at the shop; no gateway refund is sent.',
+          409,
+          'CASH_REFUND_AT_COUNTER'
+        );
       }
 
       // Each account's money is refunded by the party that holds it. The platform

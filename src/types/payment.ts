@@ -1,6 +1,15 @@
 export type PaymentStatus =
-  'created' | 'pending' | 'authorized' | 'captured' | 'failed' | 'refunded';
-export type PaymentMethod = 'upi' | 'card' | 'netbanking' | 'wallet' | 'mock';
+  | 'created'
+  | 'pending'
+  | 'authorized'
+  | 'captured'
+  | 'failed'
+  | 'refunded'
+  | 'awaiting_approval'
+  | 'rejected'
+  | 'expired'
+  | 'cancelled';
+export type PaymentMethod = 'upi' | 'card' | 'netbanking' | 'wallet' | 'mock' | 'cash';
 
 export interface PaymentOrder {
   id: string;

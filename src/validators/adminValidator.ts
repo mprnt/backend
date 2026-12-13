@@ -219,6 +219,7 @@ export const reportQuerySchema = Joi.object({
   status: Joi.string()
     .valid('pending', 'queued', 'printing', 'completed', 'failed', 'cancelled')
     .optional(),
+  method: Joi.string().valid('online', 'cash').optional(),
   limit: Joi.number().integer().min(1).max(200).default(50),
   offset: Joi.number().integer().min(0).default(0),
 })
@@ -368,3 +369,12 @@ export const settleChargeSchema = Joi.object({
 export const chargeParamSchema = Joi.object({
   chargeId: uuid.required(),
 });
+
+export const cashSettingsSchema = Joi.object({
+  enabled: Joi.boolean().required(),
+  maxAmount: Joi.number().positive().max(5000).required(),
+}).unknown(false);
+
+export const cashRejectSchema = Joi.object({
+  reason: Joi.string().trim().max(200).allow('', null),
+}).unknown(false);

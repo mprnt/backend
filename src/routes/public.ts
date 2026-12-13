@@ -8,6 +8,7 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { pricingService } from '../services/pricingService';
 import { sessionService } from '../services/sessionService';
 import { kioskOfferService } from '../services/kioskOfferService';
+import { cashPaymentService } from '../services/cashPaymentService';
 
 const router = Router();
 
@@ -90,14 +91,21 @@ router.get(
       return;
     }
 
-    const [options, prices] = await Promise.all([
+    const [options, prices, cash] = await Promise.all([
       kioskOfferService.getOffers(kiosk.id),
       pricingService.resolvePrices(kiosk.id),
+      cashPaymentService.cashSettingsForKiosk(kiosk.id),
     ]);
 
     res.json({
       status: 'success',
-      data: { kioskId: kiosk.kiosk_id, currency: 'INR', minCharge: prices.minCharge, options },
+      data: {
+        kioskId: kiosk.kiosk_id,
+        currency: 'INR',
+        minCharge: prices.minCharge,
+        options,
+        cash,
+      },
     });
   })
 );

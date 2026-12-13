@@ -37,6 +37,9 @@ const FAILABLE_ORDER_STATUSES = ['created', 'attempted', 'pending'] as const;
 
 const toPaise = (amount: string | number): number => Math.round(Number(amount) * 100);
 
+/** Orders that no longer count as open: the customer can start again. */
+export const CLOSED_ORDER_STATUSES = ['failed', 'rejected', 'expired', 'cancelled'];
+
 interface CaptureArgs {
   orderId: string;
   paymentId: string;
@@ -248,7 +251,9 @@ export class PaymentService {
         status: string;
       }>(`SELECT order_id, status FROM payment_orders WHERE job_id = $1`, [params.jobId]);
 
-      const openOrder = existingOrderResult.rows.find((o) => o.status !== 'failed');
+      const openOrder = existingOrderResult.rows.find(
+        (o) => !CLOSED_ORDER_STATUSES.includes(o.status)
+      );
       if (openOrder) {
         // The client resumes this order (GET /print-jobs/:jobId/payment)
         // rather than opening a second one for the same job.
@@ -537,6 +542,15 @@ export class PaymentService {
    * webhook. Locks the order and job rows, so concurrent callers serialise and
    * the second sees the order already captured.
    */
+  /** Capture for a cash order, inside the caller's transaction (see cashPaymentService). */
+  async captureForCash(client: PoolClient, args: CaptureArgs): Promise<CaptureOutcome> {
+    return this.captureOrder(client, args);
+  }
+
+  async jobIsProducibleFor(client: PoolClient, jobId: string): Promise<boolean> {
+    return this.jobIsProducible(client, jobId);
+  }
+
   private async captureOrder(client: PoolClient, args: CaptureArgs): Promise<CaptureOutcome> {
     const orderResult = await client.query<{
       job_id: string;
