@@ -88,6 +88,8 @@ export class SessionController {
         status: session.status,
         kioskInfo: {
           kioskId: kiosk.kiosk_id,
+          // The label on the printer itself, so the customer can find it in the shop.
+          name: kiosk.name,
           location: kiosk.location,
           capabilities: kiosk.capabilities,
           status: kiosk.status,

@@ -17,7 +17,7 @@ import { shopOperationsController as shopOps } from '../controllers/shopOperatio
 import { platformShopsController } from '../controllers/platformShopsController';
 import { subscriptionController } from '../controllers/subscriptionController';
 import { requireActiveSubscription } from '../middleware/subscriptionGate';
-import { shopIdParamSchema } from '../validators/platformShopValidator';
+import { eraseShopSchema, shopIdParamSchema } from '../validators/platformShopValidator';
 import {
   printerIdParamSchema,
   priceGridQuerySchema,
@@ -200,12 +200,9 @@ router.post(
   validate(organizationStatusSchema),
   h(c.setOrganizationStatus.bind(c))
 );
-router.delete(
-  '/organizations/:id',
-  requireSuperAdmin,
-  validate(idParamSchema, 'params'),
-  h(c.deleteOrganization.bind(c))
-);
+// A partner is not deleted through this route any more. Removing a partner is the
+// full erase under /platform/shops/:organizationId/erase, which needs the operator's
+// authenticator code and the partner's slug. There is no second, lighter delete.
 router.post(
   '/organizations/:id/kiosks',
   requireSuperAdmin,
@@ -408,6 +405,24 @@ router.get(
   requirePermission(PERMISSIONS.ORGS_READ),
   validate(shopIdParamSchema, 'params'),
   h(platformShopsController.shopOverview.bind(platformShopsController))
+);
+
+// Permanent removal of a shop and everything attached to it. Super admins only,
+// and each call must carry a current authenticator code (the one used at sign-in).
+router.get(
+  '/platform/shops/:organizationId/erase-preview',
+  requireSuperAdmin,
+  requirePermission(PERMISSIONS.ORGS_WRITE),
+  validate(shopIdParamSchema, 'params'),
+  h(platformShopsController.previewErase.bind(platformShopsController))
+);
+router.post(
+  '/platform/shops/:organizationId/erase',
+  requireSuperAdmin,
+  requirePermission(PERMISSIONS.ORGS_WRITE),
+  validate(shopIdParamSchema, 'params'),
+  validate(eraseShopSchema),
+  h(platformShopsController.eraseShop.bind(platformShopsController))
 );
 
 // ---------------------------------------------------------------------------

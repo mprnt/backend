@@ -41,10 +41,6 @@ interface OrganizationRow extends QueryResultRow {
   created_at: Date;
 }
 
-interface CountRow extends QueryResultRow {
-  count: string;
-}
-
 /**
  * What a shop may know about itself.
  *
@@ -557,46 +553,6 @@ export class OrganizationService {
 
     logger.warn('Organization status changed', { id, status });
     return this.map(result.rows[0]);
-  }
-
-  /**
-   * Soft delete. Refuses while kiosks are still attached, because orphaning a
-   * live kiosk would leave printers serving a shop that no longer exists.
-   */
-  async softDelete(id: string): Promise<void> {
-    const kiosks = await this.database.query<CountRow>(
-      `SELECT COUNT(*) AS count FROM kiosks WHERE organization_id = $1`,
-      [id]
-    );
-
-    if (parseInt(kiosks.rows[0].count) > 0) {
-      throw new AppError('Reassign or remove this organization’s kiosks before deleting it', 409);
-    }
-
-    const result = await this.database.query(
-      `UPDATE organizations SET deleted_at = NOW(), status = 'suspended', updated_at = NOW()
-        WHERE id = $1 AND deleted_at IS NULL`,
-      [id]
-    );
-
-    if (result.rowCount === 0) {
-      throw new AppError('Organization not found', 404);
-    }
-
-    await this.database.query(
-      `UPDATE admin_users SET deleted_at = NOW(), is_active = false, updated_at = NOW()
-        WHERE organization_id = $1 AND deleted_at IS NULL`,
-      [id]
-    );
-
-    await this.database.query(
-      `UPDATE admin_refresh_tokens SET revoked_at = NOW()
-        WHERE revoked_at IS NULL
-          AND admin_user_id IN (SELECT id FROM admin_users WHERE organization_id = $1)`,
-      [id]
-    );
-
-    logger.warn('Organization soft-deleted', { id });
   }
 
   /** Assign a kiosk to an organization, or move it between them. */

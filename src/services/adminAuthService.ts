@@ -550,54 +550,10 @@ export class AdminAuthService {
     if (row.is_locked) throw invalid;
 
     const code = params.code.replace(/\s/g, '');
-    let accepted = false;
-
-    if (/^\d{6}$/.test(code)) {
-      const secret = row.mfa_secret_enc
-        ? decryptWithKey(row.mfa_secret_enc, env.security.mfa_encryption_key)
-        : null;
-      const counter = secret ? matchTotp(secret, code, Date.now()) : null;
-      if (counter !== null) {
-        // Only a counter ahead of the last one accepted may pass: a valid code
-        // cannot be replayed inside its window.
-        const claimed = await this.database.query<{ id: string }>(
-          `UPDATE admin_users
-              SET mfa_last_counter = $2::bigint, mfa_failed_attempts = 0
-            WHERE id = $1 AND (mfa_last_counter IS NULL OR mfa_last_counter < $2::bigint)
-            RETURNING id`,
-          [row.id, counter]
-        );
-        accepted = claimed.rows.length > 0;
-      }
-    } else {
-      const used = await this.database.query<{ id: string }>(
-        `UPDATE admin_users
-            SET mfa_recovery_hashes = array_remove(mfa_recovery_hashes, $2::text),
-                mfa_failed_attempts = 0
-          WHERE id = $1 AND $2::text = ANY(mfa_recovery_hashes)
-          RETURNING id`,
-        [row.id, hashRecoveryCode(code)]
-      );
-      accepted = used.rows.length > 0;
-    }
+    const accepted = await this.acceptMfaCode(row, code);
 
     if (!accepted) {
-      const attempts = (row.mfa_failed_attempts || 0) + 1;
-      const lock = attempts >= MAX_FAILED_ATTEMPTS;
-      await this.database.query(
-        `UPDATE admin_users
-            SET mfa_failed_attempts = $2,
-                locked_until = CASE WHEN $3::boolean THEN NOW() + ($4 || ' minutes')::interval ELSE locked_until END,
-                updated_at = NOW()
-          WHERE id = $1`,
-        [row.id, attempts, lock, String(LOCKOUT_MINUTES)]
-      );
-      await auditService.record({
-        actorId: row.id,
-        actorScope: 'platform',
-        organizationId: null,
-        action: 'admin.mfa_failed',
-        details: { attempts, locked: lock },
+      await this.registerFailedMfaCode(row, {
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
       });
@@ -618,6 +574,129 @@ export class AdminAuthService {
     logger.info('Admin signed in with MFA', { adminId: row.id });
 
     return { tokens, principal, mustChangePassword: row.must_change_password };
+  }
+
+  /**
+   * Accepts a TOTP code or a recovery code for an enrolled super admin. A TOTP
+   * code is accepted once: its counter must move past the last one accepted. A
+   * recovery code is removed in the same statement that accepts it. Shared by
+   * sign-in and step-up checks, so both obey the same single-use rules.
+   */
+  private async acceptMfaCode(
+    row: { id: string; mfa_secret_enc: string | null; mfa_recovery_hashes: string[] },
+    code: string
+  ): Promise<boolean> {
+    if (/^\d{6}$/.test(code)) {
+      const secret = row.mfa_secret_enc
+        ? decryptWithKey(row.mfa_secret_enc, env.security.mfa_encryption_key)
+        : null;
+      const counter = secret ? matchTotp(secret, code, Date.now()) : null;
+      if (counter === null) return false;
+
+      // Only a counter ahead of the last one accepted may pass: a valid code
+      // cannot be replayed inside its window.
+      const claimed = await this.database.query<{ id: string }>(
+        `UPDATE admin_users
+            SET mfa_last_counter = $2::bigint, mfa_failed_attempts = 0
+          WHERE id = $1 AND (mfa_last_counter IS NULL OR mfa_last_counter < $2::bigint)
+          RETURNING id`,
+        [row.id, counter]
+      );
+      return claimed.rows.length > 0;
+    }
+
+    const used = await this.database.query<{ id: string }>(
+      `UPDATE admin_users
+          SET mfa_recovery_hashes = array_remove(mfa_recovery_hashes, $2::text),
+              mfa_failed_attempts = 0
+        WHERE id = $1 AND $2::text = ANY(mfa_recovery_hashes)
+        RETURNING id`,
+      [row.id, hashRecoveryCode(code)]
+    );
+    return used.rows.length > 0;
+  }
+
+  /** Counts a wrong code, locks the account after too many, and audits the attempt. */
+  private async registerFailedMfaCode(
+    row: { id: string; mfa_failed_attempts: number },
+    params: { ipAddress?: string; userAgent?: string; purpose?: string }
+  ): Promise<void> {
+    const attempts = (row.mfa_failed_attempts || 0) + 1;
+    const lock = attempts >= MAX_FAILED_ATTEMPTS;
+    await this.database.query(
+      `UPDATE admin_users
+          SET mfa_failed_attempts = $2,
+              locked_until = CASE WHEN $3::boolean THEN NOW() + ($4 || ' minutes')::interval ELSE locked_until END,
+              updated_at = NOW()
+        WHERE id = $1`,
+      [row.id, attempts, lock, String(LOCKOUT_MINUTES)]
+    );
+    await auditService.record({
+      actorId: row.id,
+      actorScope: 'platform',
+      organizationId: null,
+      action: 'admin.mfa_failed',
+      details: { attempts, locked: lock, ...(params.purpose ? { purpose: params.purpose } : {}) },
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+    });
+  }
+
+  /**
+   * Step-up: a signed-in super admin re-enters a current authenticator code (or a
+   * recovery code) before a destructive action. It is the same single-use code
+   * that signs them in, checked against the same counter, so a code used here
+   * cannot be replayed at sign-in or here again. Issues no tokens.
+   *
+   * Failure answers 403, not 401, so a client never reads a wrong code as an
+   * expired session and signs the user out.
+   */
+  async verifyStepUpCode(params: {
+    adminId: string;
+    code: string;
+    purpose: string;
+    ipAddress?: string;
+    userAgent?: string;
+  }): Promise<void> {
+    const result = await this.database.query<
+      AdminRow & {
+        mfa_secret_enc: string | null;
+        mfa_last_counter: string | null;
+        mfa_failed_attempts: number;
+        mfa_recovery_hashes: string[];
+        is_locked: boolean;
+      }
+    >(
+      `SELECT au.id, au.email, au.password_hash, au.full_name, au.role, au.organization_id,
+              au.is_active, au.must_change_password, au.failed_login_attempts,
+              au.locked_until, au.deleted_at, o.status AS org_status,
+              au.mfa_secret_enc, au.mfa_last_counter, au.mfa_failed_attempts,
+              au.mfa_recovery_hashes, (au.mfa_enabled_at IS NOT NULL) AS mfa_enabled,
+              (au.locked_until IS NOT NULL AND au.locked_until > NOW()) AS is_locked
+         FROM admin_users au
+         LEFT JOIN organizations o ON o.id = au.organization_id
+        WHERE au.id = $1 AND au.deleted_at IS NULL`,
+      [params.adminId]
+    );
+
+    const row = result.rows[0];
+    if (!row || row.role !== 'super_admin' || !row.mfa_enabled) {
+      throw new AppError('Two-factor sign-in is not enabled', 403, 'MFA_SETUP_REQUIRED');
+    }
+    if (!row.is_active) throw new AppError('This account has been deactivated', 403);
+    if (row.is_locked) {
+      throw new AppError('Too many failed codes. Try again later.', 423, 'ACCOUNT_LOCKED');
+    }
+
+    const code = params.code.replace(/\s/g, '');
+    if (await this.acceptMfaCode(row, code)) return;
+
+    await this.registerFailedMfaCode(row, {
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+      purpose: params.purpose,
+    });
+    throw new AppError('Verification code is incorrect', 403, 'INVALID_MFA_CODE');
   }
 
   /**
