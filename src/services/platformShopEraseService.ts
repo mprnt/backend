@@ -3,7 +3,8 @@ import { AppError } from '../utils/errors';
 import logger from '../utils/logger';
 import { adminAuthService } from './adminAuthService';
 import { auditService } from './auditService';
-import { storageService } from './storageService';
+import { deleteStoredFiles } from './eraseStorage';
+import { PendingItem, pendingItems } from './erasePending';
 
 /**
  * Permanent removal of one shop or partner, with everything attached to it:
@@ -34,15 +35,14 @@ const GUARD_TRIGGERS: ReadonlyArray<readonly [table: string, trigger: string]> =
 /** Session-local setting carrying the target organization id into temp-table queries. */
 const ORG_SETTING = 'mprnt.erase_org_id';
 
-/** Storage deletes run this many at a time. */
-const STORAGE_CONCURRENCY = 10;
-
 export interface ShopErasePreview {
   organizationId: string;
   /** Rows that a full erase would remove, per table. Nothing is removed by a preview. */
   rows: Record<string, number>;
   /** Stored files (documents, source files, partner documents) that would be deleted. */
   storageObjects: number;
+  /** Still-open items. Listed for the operator to see; they do not stop the erase. */
+  pending: PendingItem[];
 }
 
 export interface ShopEraseResult {
@@ -66,6 +66,7 @@ export interface EraseShopParams {
 interface ErasePlanOutput {
   rows: Record<string, number>;
   storageKeys: string[];
+  pending: Record<string, number>;
 }
 
 export class PlatformShopEraseService {
@@ -88,6 +89,7 @@ export class PlatformShopEraseService {
         organizationId,
         rows: plan.rows,
         storageObjects: plan.storageKeys.length,
+        pending: pendingItems(plan.pending),
       };
     } catch (error) {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -157,7 +159,7 @@ export class PlatformShopEraseService {
       client.release();
     }
 
-    const storage = await this.deleteStoredFiles(plan.storageKeys);
+    const storage = await deleteStoredFiles(plan.storageKeys);
 
     logger.warn('Shop erased by super admin', {
       organizationId: params.organizationId,
@@ -248,6 +250,23 @@ export class PlatformShopEraseService {
       SELECT storage_key AS key FROM partner_documents
        WHERE organization_id = ${org} OR draft_id IN (SELECT id FROM erase_drafts)`);
     const storageKeys = keyResult.rows.map((r) => r.key);
+
+    // ---- Still open: counted now, before anything is removed. Informational only.
+    const pendingResult = await client.query<Record<string, number>>(`
+      SELECT
+        (SELECT COUNT(*) FROM payment_refunds
+          WHERE job_id IN (SELECT id FROM erase_jobs) AND status NOT IN ('processed', 'failed'))::int AS pending_refunds,
+        (SELECT COUNT(*) FROM payment_orders
+          WHERE order_id IN (SELECT order_id FROM erase_orders) AND status IN ('created', 'attempted', 'pending'))::int AS pending_payments,
+        (SELECT COUNT(*) FROM print_queue
+          WHERE job_id IN (SELECT id FROM erase_jobs) AND status IN ('queued', 'assigned', 'printing'))::int AS open_prints,
+        (SELECT COUNT(*) FROM billing_charges
+          WHERE contract_id IN (SELECT id FROM erase_contracts) AND status = 'due')::int AS unpaid_billing,
+        (SELECT COUNT(*) FROM subscription_payments
+          WHERE organization_id = ${org} AND status = 'pending')::int AS unpaid_subscription,
+        (SELECT COUNT(*) FROM printers
+          WHERE id IN (SELECT id FROM erase_printers) AND status IN ('online', 'busy'))::int AS printers_online`);
+    const pending: Record<string, number> = { ...pendingResult.rows[0] };
 
     // ---- Records of the shop's own activity, children first ----------------
     await run(
@@ -420,33 +439,7 @@ export class PlatformShopEraseService {
       await client.query(`ALTER TABLE ${table} ENABLE TRIGGER ${trigger}`);
     }
 
-    return { rows, storageKeys };
-  }
-
-  /**
-   * Removes stored files: the object and, as the processor writes one for
-   * images, its thumbnail. S3 treats a delete of a missing key as success, so
-   * the thumbnail attempt is harmless for non-images.
-   */
-  private async deleteStoredFiles(keys: string[]): Promise<{ removed: number; failed: number }> {
-    let removed = 0;
-    let failed = 0;
-
-    for (let i = 0; i < keys.length; i += STORAGE_CONCURRENCY) {
-      const batch = keys.slice(i, i + STORAGE_CONCURRENCY);
-      const outcomes = await Promise.allSettled(
-        batch.map(async (key) => {
-          await storageService.deleteFile(key);
-          await storageService.deleteFile(`${key}-thumb.jpg`).catch(() => undefined);
-        })
-      );
-      for (const outcome of outcomes) {
-        if (outcome.status === 'fulfilled') removed += 1;
-        else failed += 1;
-      }
-    }
-
-    return { removed, failed };
+    return { rows, storageKeys, pending };
   }
 }
 

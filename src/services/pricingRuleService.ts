@@ -9,6 +9,8 @@ const MAX_PRICE_PER_PAGE = 1000;
 export interface PriceRate {
   paperType: string;
   colorMode: 'bw' | 'color';
+  /** Defaults to single-sided. A double-sided rate is per physical sheet. */
+  printSides?: 'single' | 'double';
   pricePerPage: number;
 }
 
@@ -28,10 +30,14 @@ export interface PriceGridRow {
   paperSize: string;
   finish: string;
   colorMode: 'bw' | 'color';
-  /** Shop-wide rule in force, or null. */
+  /** Shop-wide single-sided rule in force, or null. */
   shopPrice: number | null;
-  /** Kiosk override in force, or null. Only set when a kiosk was asked for. */
+  /** Kiosk single-sided override in force, or null. Only set when a kiosk was asked for. */
   kioskPrice: number | null;
+  /** Shop-wide double-sided price per sheet, or null (the single-sided price then applies). */
+  shopDoublePrice: number | null;
+  /** Kiosk double-sided price per sheet override, or null. */
+  kioskDoublePrice: number | null;
 }
 
 interface GridRow {
@@ -42,6 +48,8 @@ interface GridRow {
   color_mode: 'bw' | 'color';
   shop_price: string | number | null;
   kiosk_price: string | number | null;
+  shop_double_price: string | number | null;
+  kiosk_double_price: string | number | null;
 }
 
 /**
@@ -109,13 +117,14 @@ export class PricingRuleService {
       for (const rate of params.rates) {
         await client.query(
           `INSERT INTO shop_price_rules
-             (organization_id, kiosk_id, paper_type_code, color_mode, price_per_page, effective_from, created_by)
-           VALUES ($1, $2, $3, $4, $5, NOW(), $6)`,
+             (organization_id, kiosk_id, paper_type_code, color_mode, print_sides, price_per_page, effective_from, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7)`,
           [
             params.organizationId,
             params.kioskId ?? null,
             rate.paperType,
             rate.colorMode,
+            rate.printSides ?? 'single',
             rate.pricePerPage,
             params.actor.id,
           ]
@@ -135,6 +144,7 @@ export class PricingRuleService {
             after: params.rates.map((r) => ({
               paperType: r.paperType,
               colorMode: r.colorMode,
+              printSides: r.printSides ?? 'single',
               pricePerPage: r.pricePerPage,
             })),
           },
@@ -174,13 +184,23 @@ export class PricingRuleService {
               (SELECT spr.price_per_page FROM shop_price_rules spr
                 WHERE spr.organization_id = $1 AND spr.kiosk_id IS NULL
                   AND spr.paper_type_code = pt.code AND spr.color_mode = m.color_mode
-                  AND spr.effective_from <= NOW()
+                  AND spr.print_sides = 'single' AND spr.effective_from <= NOW()
                 ORDER BY spr.effective_from DESC LIMIT 1) AS shop_price,
               (SELECT spr.price_per_page FROM shop_price_rules spr
                 WHERE $2::uuid IS NOT NULL AND spr.kiosk_id = $2::uuid
                   AND spr.paper_type_code = pt.code AND spr.color_mode = m.color_mode
-                  AND spr.effective_from <= NOW()
-                ORDER BY spr.effective_from DESC LIMIT 1) AS kiosk_price
+                  AND spr.print_sides = 'single' AND spr.effective_from <= NOW()
+                ORDER BY spr.effective_from DESC LIMIT 1) AS kiosk_price,
+              (SELECT spr.price_per_page FROM shop_price_rules spr
+                WHERE spr.organization_id = $1 AND spr.kiosk_id IS NULL
+                  AND spr.paper_type_code = pt.code AND spr.color_mode = m.color_mode
+                  AND spr.print_sides = 'double' AND spr.effective_from <= NOW()
+                ORDER BY spr.effective_from DESC LIMIT 1) AS shop_double_price,
+              (SELECT spr.price_per_page FROM shop_price_rules spr
+                WHERE $2::uuid IS NOT NULL AND spr.kiosk_id = $2::uuid
+                  AND spr.paper_type_code = pt.code AND spr.color_mode = m.color_mode
+                  AND spr.print_sides = 'double' AND spr.effective_from <= NOW()
+                ORDER BY spr.effective_from DESC LIMIT 1) AS kiosk_double_price
          FROM paper_types pt
          CROSS JOIN (VALUES ('bw'), ('color')) AS m(color_mode)
         WHERE pt.active
@@ -196,6 +216,8 @@ export class PricingRuleService {
       colorMode: r.color_mode,
       shopPrice: r.shop_price === null ? null : Number(r.shop_price),
       kioskPrice: r.kiosk_price === null ? null : Number(r.kiosk_price),
+      shopDoublePrice: r.shop_double_price === null ? null : Number(r.shop_double_price),
+      kioskDoublePrice: r.kiosk_double_price === null ? null : Number(r.kiosk_double_price),
     }));
   }
 
@@ -203,21 +225,26 @@ export class PricingRuleService {
     client: Pick<PoolClient, 'query'>,
     organizationId: string,
     kioskId: string | null
-  ): Promise<Array<{ paperType: string; colorMode: string; pricePerPage: number }>> {
+  ): Promise<
+    Array<{ paperType: string; colorMode: string; printSides: string; pricePerPage: number }>
+  > {
     const result = await client.query<{
       paper_type_code: string;
       color_mode: string;
+      print_sides: string;
       price_per_page: string | number;
     }>(
-      `SELECT DISTINCT ON (paper_type_code, color_mode) paper_type_code, color_mode, price_per_page
+      `SELECT DISTINCT ON (paper_type_code, color_mode, print_sides)
+              paper_type_code, color_mode, print_sides, price_per_page
          FROM shop_price_rules
         WHERE organization_id = $1 AND kiosk_id IS NOT DISTINCT FROM $2 AND effective_from <= NOW()
-        ORDER BY paper_type_code, color_mode, effective_from DESC`,
+        ORDER BY paper_type_code, color_mode, print_sides, effective_from DESC`,
       [organizationId, kioskId]
     );
     return result.rows.map((r) => ({
       paperType: r.paper_type_code,
       colorMode: r.color_mode,
+      printSides: r.print_sides,
       pricePerPage: Number(r.price_per_page),
     }));
   }

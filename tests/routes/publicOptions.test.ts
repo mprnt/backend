@@ -54,6 +54,7 @@ describe('GET /public/options', () => {
           finish: 'plain',
           colorMode: 'bw',
           pricePerPage: 2,
+          doublePricePerSheet: 2,
           doubleSided: true,
           maxCopies: 10,
         },

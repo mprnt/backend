@@ -25,6 +25,8 @@ export const setPriceGridSchema = Joi.object({
       Joi.object({
         paperType: paperTypeCode.required(),
         colorMode: Joi.string().valid('bw', 'color').required(),
+        /** single: price per page. double: price per physical sheet. Defaults to single. */
+        printSides: Joi.string().valid('single', 'double').default('single'),
         pricePerPage: Joi.number().min(0).max(1000).precision(2).required(),
       }).unknown(false)
     )

@@ -17,7 +17,13 @@ import { shopOperationsController as shopOps } from '../controllers/shopOperatio
 import { platformShopsController } from '../controllers/platformShopsController';
 import { subscriptionController } from '../controllers/subscriptionController';
 import { requireActiveSubscription } from '../middleware/subscriptionGate';
-import { eraseShopSchema, shopIdParamSchema } from '../validators/platformShopValidator';
+import {
+  erasePrinterSchema,
+  eraseShopSchema,
+  printerRefParamSchema,
+  shopIdParamSchema,
+} from '../validators/platformShopValidator';
+import { platformPrintersController } from '../controllers/platformPrintersController';
 import {
   printerIdParamSchema,
   priceGridQuerySchema,
@@ -423,6 +429,24 @@ router.post(
   validate(shopIdParamSchema, 'params'),
   validate(eraseShopSchema),
   h(platformShopsController.eraseShop.bind(platformShopsController))
+);
+
+// The same for one printer, with its own prints, payments and refunds. Super admins only,
+// with the authenticator code. Still-open items are shown first and do not stop it.
+router.get(
+  '/platform/printers/:printerId/erase-preview',
+  requireSuperAdmin,
+  requirePermission(PERMISSIONS.PRINTERS_MANAGE),
+  validate(printerRefParamSchema, 'params'),
+  h(platformPrintersController.previewErase.bind(platformPrintersController))
+);
+router.post(
+  '/platform/printers/:printerId/erase',
+  requireSuperAdmin,
+  requirePermission(PERMISSIONS.PRINTERS_MANAGE),
+  validate(printerRefParamSchema, 'params'),
+  validate(erasePrinterSchema),
+  h(platformPrintersController.erasePrinter.bind(platformPrintersController))
 );
 
 // ---------------------------------------------------------------------------

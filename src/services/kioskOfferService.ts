@@ -13,7 +13,10 @@ export interface KioskOffer {
   paperSize: string;
   finish: string;
   colorMode: 'bw' | 'color';
+  /** Single-sided price per page. */
   pricePerPage: number;
+  /** Price per physical sheet when a printer here can print double-sided, else null. */
+  doublePricePerSheet: number | null;
   doubleSided: boolean;
   maxCopies: number;
 }
@@ -74,6 +77,11 @@ export class KioskOfferService {
         const pricePerPage = await this.pricing.resolveRate(type.code, colorMode, kioskUuid);
         if (pricePerPage === null) continue;
 
+        const doubleSided = able.some((p) => p.supports_double_sided);
+        const doublePricePerSheet = doubleSided
+          ? await this.pricing.resolveRate(type.code, colorMode, kioskUuid, 'double')
+          : null;
+
         offers.push({
           paperType: type.code,
           label: type.label,
@@ -81,7 +89,8 @@ export class KioskOfferService {
           finish: type.finish,
           colorMode,
           pricePerPage,
-          doubleSided: able.some((p) => p.supports_double_sided),
+          doublePricePerSheet,
+          doubleSided,
           maxCopies: Math.min(MAX_COPIES_PER_JOB, Math.max(...able.map((p) => p.max_copies))),
         });
       }

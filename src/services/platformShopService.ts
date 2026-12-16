@@ -29,6 +29,8 @@ export interface PlatformShopPrice {
   paperTypeCode: string;
   paperTypeLabel: string;
   colorMode: 'bw' | 'color';
+  /** single: price per page. double: price per physical sheet. */
+  printSides: 'single' | 'double';
   pricePerPage: number;
   effectiveFrom: Date;
 }
@@ -59,6 +61,7 @@ interface PriceRow {
   paper_type_code: string;
   paper_type_label: string;
   color_mode: 'bw' | 'color';
+  print_sides: 'single' | 'double';
   price_per_page: string;
   effective_from: Date;
 }
@@ -143,23 +146,23 @@ export class PlatformShopService {
     }
 
     const current = await this.database.query<PriceRow>(
-      `SELECT DISTINCT ON (r.kiosk_id, r.paper_type_code, r.color_mode)
+      `SELECT DISTINCT ON (r.kiosk_id, r.paper_type_code, r.color_mode, r.print_sides)
               r.kiosk_id, r.paper_type_code, pt.label AS paper_type_label, r.color_mode,
-              r.price_per_page, r.effective_from
+              r.print_sides, r.price_per_page, r.effective_from
          FROM shop_price_rules r
          JOIN paper_types pt ON pt.code = r.paper_type_code
         WHERE r.organization_id = $1 AND r.effective_from <= NOW()
-        ORDER BY r.kiosk_id, r.paper_type_code, r.color_mode, r.effective_from DESC, r.created_at DESC`,
+        ORDER BY r.kiosk_id, r.paper_type_code, r.color_mode, r.print_sides, r.effective_from DESC, r.created_at DESC`,
       [organizationId]
     );
 
     const scheduled = await this.database.query<PriceRow>(
       `SELECT r.kiosk_id, r.paper_type_code, pt.label AS paper_type_label, r.color_mode,
-              r.price_per_page, r.effective_from
+              r.print_sides, r.price_per_page, r.effective_from
          FROM shop_price_rules r
          JOIN paper_types pt ON pt.code = r.paper_type_code
         WHERE r.organization_id = $1 AND r.effective_from > NOW()
-        ORDER BY r.effective_from, r.kiosk_id NULLS FIRST, r.paper_type_code, r.color_mode`,
+        ORDER BY r.effective_from, r.kiosk_id NULLS FIRST, r.paper_type_code, r.color_mode, r.print_sides`,
       [organizationId]
     );
 
@@ -168,6 +171,7 @@ export class PlatformShopService {
       paperTypeCode: r.paper_type_code,
       paperTypeLabel: r.paper_type_label,
       colorMode: r.color_mode,
+      printSides: r.print_sides,
       pricePerPage: parseFloat(r.price_per_page),
       effectiveFrom: r.effective_from,
     });

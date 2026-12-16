@@ -7,6 +7,7 @@ import { storageService } from '../../src/services/storageService';
 import env from '../../src/config/environment';
 import { counterAt, encryptWithKey, newTotpSecret, totpForCounter } from '../../src/utils/totp';
 import { scriptedDb } from '../helpers/fakeDb';
+import { PENDING_LABELS } from '../../src/services/erasePending';
 
 jest.mock('../../src/services/storageService', () => ({
   storageService: { deleteFile: jest.fn().mockResolvedValue(undefined) },
@@ -37,6 +38,33 @@ describe('PlatformShopEraseService', () => {
       expect(preview.rows.kiosks).toBe(2);
       expect(db.client.query).toHaveBeenCalledWith('ROLLBACK');
       expect(db.client.query).not.toHaveBeenCalledWith('COMMIT');
+    });
+
+    it('lists still-open items and does not refuse because of them', async () => {
+      const db = scriptedDb(
+        eraseRules([
+          [
+            'AS pending_refunds',
+            [
+              {
+                pending_refunds: 3,
+                pending_payments: 0,
+                open_prints: 0,
+                unpaid_billing: 0,
+                unpaid_subscription: 0,
+                printers_online: 0,
+              },
+            ],
+          ],
+        ])
+      );
+      const service = new PlatformShopEraseService(db as any);
+
+      const preview = await service.preview(ORG_ID);
+
+      expect(preview.pending).toEqual([
+        { key: 'pending_refunds', label: PENDING_LABELS.pending_refunds, count: 3 },
+      ]);
     });
 
     it('404s for an unknown shop without opening a transaction', async () => {
