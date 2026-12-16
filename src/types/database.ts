@@ -3,6 +3,8 @@
 export interface Kiosk {
   id: string;
   kiosk_id: string;
+  /** Display name the shop labels the printer with (migration 012). */
+  name: string;
   location: string;
   raspberry_pi_id: string | null;
   status: 'active' | 'maintenance' | 'offline';

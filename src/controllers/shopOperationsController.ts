@@ -9,7 +9,12 @@ interface SetLoadoutsBody {
 
 interface SetPriceGridBody {
   kioskId?: string | null;
-  rates: Array<{ paperType: string; colorMode: 'bw' | 'color'; pricePerPage: number }>;
+  rates: Array<{
+    paperType: string;
+    colorMode: 'bw' | 'color';
+    printSides?: 'single' | 'double';
+    pricePerPage: number;
+  }>;
 }
 
 /**
@@ -76,6 +81,7 @@ export class ShopOperationsController {
       rates: body.rates.map((r) => ({
         paperType: r.paperType,
         colorMode: r.colorMode,
+        printSides: r.printSides ?? 'single',
         pricePerPage: r.pricePerPage,
       })),
       actor: this.actor(req),

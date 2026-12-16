@@ -460,18 +460,6 @@ class AdminController {
     res.json({ status: 'success', data: org });
   }
 
-  async deleteOrganization(req: Request, res: Response): Promise<void> {
-    await organizationService.softDelete(req.params.id);
-
-    await auditService.fromRequest(req, 'organization.deleted', {
-      resourceType: 'organization',
-      resourceId: req.params.id,
-      organizationId: req.params.id,
-    });
-
-    res.json({ status: 'success', message: 'Organization deleted' });
-  }
-
   async assignKiosk(req: RequestWithBody<{ kioskId: string }>, res: Response): Promise<void> {
     await organizationService.assignKiosk(req.body.kioskId, req.params.id);
 

@@ -21,8 +21,10 @@ export interface PrintSettings {
 
 export interface PricingBreakdown {
   colorMode: string;
+  printSides?: PrintSides;
   copies: number;
   pagesPerCopy: number;
+  /** Per page for single-sided, per physical sheet for double-sided. */
   pricePerPage: number;
   subtotal: number;
 }

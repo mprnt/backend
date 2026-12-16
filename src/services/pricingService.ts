@@ -1,6 +1,6 @@
 import { Database, QueryResultRow, db } from '../config/database';
 import { AppError } from '../utils/errors';
-import { PrintSettings, PricingResult } from '../types/printJob';
+import { PrintSettings, PrintSides, PricingResult } from '../types/printJob';
 import logger from '../utils/logger';
 import { requestedPaperTypeCode } from './paperTypes';
 import { MAX_COPIES_PER_JOB } from '../config/printLimits';
@@ -125,13 +125,29 @@ export class PricingService {
   }
 
   /**
-   * Price per page for one paper type and colour, at the most specific scope
-   * that has a rule for it: kiosk, then organisation, then platform. Returns
-   * null when no scope has one, which means the combination is not offered.
+   * Price for one paper type, colour and sides, at the most specific scope that has
+   * a rule for it: kiosk, then organisation, then platform. Single-sided rules are
+   * priced per page; double-sided rules per physical sheet.
+   *
+   * A double-sided sheet with no double-sided rule at any scope is charged the
+   * single-sided rate, as it was before double-sided prices existed. A combination
+   * with no rule at all returns null, which means it is not offered.
    */
   async resolveRate(
     paperTypeCode: string,
     colorMode: PrintSettings['colorMode'],
+    kioskId?: string,
+    printSides: PrintSides = 'single'
+  ): Promise<number | null> {
+    const exact = await this.rateAt(paperTypeCode, colorMode, printSides, kioskId);
+    if (exact !== null || printSides === 'single') return exact;
+    return this.rateAt(paperTypeCode, colorMode, 'single', kioskId);
+  }
+
+  private async rateAt(
+    paperTypeCode: string,
+    colorMode: PrintSettings['colorMode'],
+    printSides: PrintSides,
     kioskId?: string
   ): Promise<number | null> {
     const result = await this.database.query<{ price_per_page: string | number }>(
@@ -140,6 +156,7 @@ export class PricingService {
          LEFT JOIN kiosks k ON k.id = $3
         WHERE spr.paper_type_code = $1
           AND spr.color_mode = $2
+          AND spr.print_sides = $4
           AND spr.effective_from <= NOW()
           AND (
                spr.kiosk_id = $3
@@ -150,7 +167,7 @@ export class PricingService {
                  (spr.organization_id IS NOT NULL) DESC,
                  spr.effective_from DESC
         LIMIT 1`,
-      [paperTypeCode, colorMode, kioskId ?? null]
+      [paperTypeCode, colorMode, kioskId ?? null, printSides]
     );
 
     if (result.rows.length === 0) return null;
@@ -191,7 +208,13 @@ export class PricingService {
       // The price depends on paper type and colour. A combination with no rule
       // at any scope is not offered, so it is refused rather than priced.
       const paperTypeCode = requestedPaperTypeCode(settings);
-      const pricePerPage = await this.resolveRate(paperTypeCode, settings.colorMode, kioskId);
+      // A double-sided rate is per sheet, so the sheet count below is multiplied by it.
+      const pricePerPage = await this.resolveRate(
+        paperTypeCode,
+        settings.colorMode,
+        kioskId,
+        settings.printSides
+      );
       if (pricePerPage === null) {
         throw new AppError(
           `Price not set for ${paperTypeCode} ${settings.colorMode === 'color' ? 'colour' : 'black and white'}`,
@@ -211,6 +234,7 @@ export class PricingService {
       // Create pricing breakdown
       const breakdown = {
         colorMode: settings.colorMode,
+        printSides: settings.printSides,
         copies: settings.copies,
         pagesPerCopy: physicalPages,
         pricePerPage,

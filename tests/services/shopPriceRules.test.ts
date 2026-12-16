@@ -41,7 +41,7 @@ describe('per paper type pricing', () => {
     expect(quote.pricePerPage).toBe(12.5);
     expect(quote.totalAmount).toBe(125);
     const rateQuery = db.sqlFor('FROM shop_price_rules spr')[0];
-    expect(rateQuery.params).toEqual(['A3_GLOSSY', 'color', KIOSK]);
+    expect(rateQuery.params).toEqual(['A3_GLOSSY', 'color', KIOSK, 'single']);
   });
 
   it('refuses a paper type that has no price at any scope', async () => {
@@ -109,8 +109,8 @@ describe('PricingRuleService.setRates', () => {
 
     const inserts = db.sqlFor('INSERT INTO shop_price_rules');
     expect(inserts).toHaveLength(2);
-    expect(inserts[0].params).toEqual([ORG_A, KIOSK, 'A4_GLOSSY', 'bw', 4, 'u1']);
-    expect(inserts[1].params).toEqual([ORG_A, KIOSK, 'A3_PLAIN', 'color', 12, 'u1']);
+    expect(inserts[0].params).toEqual([ORG_A, KIOSK, 'A4_GLOSSY', 'bw', 'single', 4, 'u1']);
+    expect(inserts[1].params).toEqual([ORG_A, KIOSK, 'A3_PLAIN', 'color', 'single', 12, 'u1']);
     expect(db.sqlFor('INSERT INTO audit_logs')).toHaveLength(1);
     expect(db.sqlFor('COMMIT')).toHaveLength(1);
   });
@@ -154,5 +154,58 @@ describe('PricingRuleService.setRates', () => {
       })
     ).rejects.toMatchObject({ code: 'INVALID_PRICE' });
     expect(db.query).not.toHaveBeenCalled();
+  });
+});
+
+describe('double-sided pricing', () => {
+  const doubleSettings = {
+    ...baseSettings,
+    colorMode: 'bw' as const,
+    printSides: 'double' as const,
+    paperType: 'A4_PLAIN',
+  };
+
+  it('charges a double-sided sheet at its own sheet price, not two single pages', async () => {
+    // Single-sided A4 B&W is 5 a page, double-sided is 8 a sheet. Ten pages double-sided
+    // is five sheets: 5 x 8 = 40, where it would have been 5 x 10 = 50 at the page price.
+    const db = scriptedDb([
+      legacyPriceList,
+      [
+        'FROM shop_price_rules spr',
+        (params: unknown[]) => {
+          if (params[0] !== 'A4_PLAIN' || params[1] !== 'bw') return [];
+          if (params[3] === 'double') return [{ price_per_page: '8' }];
+          if (params[3] === 'single') return [{ price_per_page: '5' }];
+          return [];
+        },
+      ],
+    ]);
+    const service = new PricingService(db as never);
+
+    const quote = await service.calculatePrice(doubleSettings, 10, KIOSK);
+
+    expect(quote.pricePerPage).toBe(8);
+    expect(quote.physicalPages).toBe(5);
+    expect(quote.totalAmount).toBe(40);
+    expect(quote.breakdown.printSides).toBe('double');
+  });
+
+  it('charges the single-sided rate for a double-sided sheet with no double-sided price', async () => {
+    const db = scriptedDb([
+      legacyPriceList,
+      [
+        'FROM shop_price_rules spr',
+        (params: unknown[]) =>
+          params[0] === 'A4_PLAIN' && params[1] === 'bw' && params[3] === 'single'
+            ? [{ price_per_page: '5' }]
+            : [],
+      ],
+    ]);
+    const service = new PricingService(db as never);
+
+    const quote = await service.calculatePrice(doubleSettings, 10, KIOSK);
+
+    expect(quote.pricePerPage).toBe(5);
+    expect(quote.totalAmount).toBe(25);
   });
 });
