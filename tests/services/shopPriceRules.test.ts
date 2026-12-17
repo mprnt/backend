@@ -7,6 +7,14 @@ jest.mock('../../src/config/database');
 const KIOSK = '55555555-5555-4555-8555-555555555555';
 const ORG_A = '66666666-6666-4666-8666-666666666666';
 
+/** One stored band, as the rule query returns it: a kiosk-level band starting at `minUnits`. */
+const band = (price: string, minUnits = 1, scope = 'kiosk') => ({
+  scope,
+  effective_from: new Date('2026-01-01T00:00:00Z'),
+  min_units: minUnits,
+  price_per_page: price,
+});
+
 const legacyPriceList: Rule = [
   'FROM price_lists',
   [{ id: 'pl1', bw_per_page: '2', color_per_page: '5', min_charge: '0', source: 'platform' }],
@@ -27,7 +35,7 @@ describe('per paper type pricing', () => {
       [
         'FROM shop_price_rules spr',
         (params: unknown[]) =>
-          params[0] === 'A3_GLOSSY' && params[1] === 'color' ? [{ price_per_page: '12.5' }] : [],
+          params[0] === 'A3_GLOSSY' && params[1] === 'color' ? [band('12.5')] : [],
       ],
     ]);
     const service = new PricingService(db as never);
@@ -56,10 +64,7 @@ describe('per paper type pricing', () => {
   it('a rule for one colour does not price the other', async () => {
     const db = scriptedDb([
       legacyPriceList,
-      [
-        'FROM shop_price_rules spr',
-        (params: unknown[]) => (params[1] === 'bw' ? [{ price_per_page: '3' }] : []),
-      ],
+      ['FROM shop_price_rules spr', (params: unknown[]) => (params[1] === 'bw' ? [band('3')] : [])],
     ]);
     const service = new PricingService(db as never);
 
@@ -80,10 +85,6 @@ describe('PricingRuleService.setRates', () => {
     (params: unknown[]) =>
       (params[0] as string[]).filter((c) => c !== 'LETTER_PLAIN').map((code) => ({ code })),
   ];
-  const currentRates: Rule = [
-    'DISTINCT ON',
-    [{ paper_type_code: 'A4_GLOSSY', color_mode: 'bw', price_per_page: '3' }],
-  ];
 
   const input = {
     organizationId: ORG_A,
@@ -99,7 +100,6 @@ describe('PricingRuleService.setRates', () => {
     const db = scriptedDb([
       activeTypes,
       ownedKiosk,
-      currentRates,
       ['INSERT INTO shop_price_rules', []],
       ['INSERT INTO audit_logs', []],
     ]);
@@ -109,8 +109,8 @@ describe('PricingRuleService.setRates', () => {
 
     const inserts = db.sqlFor('INSERT INTO shop_price_rules');
     expect(inserts).toHaveLength(2);
-    expect(inserts[0].params).toEqual([ORG_A, KIOSK, 'A4_GLOSSY', 'bw', 'single', 4, 'u1']);
-    expect(inserts[1].params).toEqual([ORG_A, KIOSK, 'A3_PLAIN', 'color', 'single', 12, 'u1']);
+    expect(inserts[0].params).toEqual([ORG_A, KIOSK, 'A4_GLOSSY', 'bw', 'single', 1, 4, 'u1']);
+    expect(inserts[1].params).toEqual([ORG_A, KIOSK, 'A3_PLAIN', 'color', 'single', 1, 12, 'u1']);
     expect(db.sqlFor('INSERT INTO audit_logs')).toHaveLength(1);
     expect(db.sqlFor('COMMIT')).toHaveLength(1);
   });
@@ -174,8 +174,8 @@ describe('double-sided pricing', () => {
         'FROM shop_price_rules spr',
         (params: unknown[]) => {
           if (params[0] !== 'A4_PLAIN' || params[1] !== 'bw') return [];
-          if (params[3] === 'double') return [{ price_per_page: '8' }];
-          if (params[3] === 'single') return [{ price_per_page: '5' }];
+          if (params[3] === 'double') return [band('8')];
+          if (params[3] === 'single') return [band('5')];
           return [];
         },
       ],
@@ -197,7 +197,7 @@ describe('double-sided pricing', () => {
         'FROM shop_price_rules spr',
         (params: unknown[]) =>
           params[0] === 'A4_PLAIN' && params[1] === 'bw' && params[3] === 'single'
-            ? [{ price_per_page: '5' }]
+            ? [band('5')]
             : [],
       ],
     ]);
@@ -207,5 +207,136 @@ describe('double-sided pricing', () => {
 
     expect(quote.pricePerPage).toBe(5);
     expect(quote.totalAmount).toBe(25);
+  });
+});
+
+describe('price bands: cliff pricing', () => {
+  // A4 plain B&W, one side: 2 a page from the first page, 1 a page from the 10th unit.
+  const bwBands = [band('2', 1), band('1', 10)];
+  const bwSettings = { ...baseSettings, colorMode: 'bw' as const, paperType: 'A4_PLAIN' };
+
+  const serviceWith = (bands: ReturnType<typeof band>[]) => {
+    const db = scriptedDb([
+      legacyPriceList,
+      ['FROM shop_price_rules spr', (params: unknown[]) => (params[3] === 'single' ? bands : [])],
+    ]);
+    return new PricingService(db as never);
+  };
+
+  it('a job under the threshold pays the first band on every page', async () => {
+    const quote = await serviceWith(bwBands).calculatePrice(bwSettings, 5, KIOSK);
+    expect(quote.pricePerPage).toBe(2);
+    expect(quote.totalAmount).toBe(10);
+  });
+
+  it('a job that reaches the threshold pays the lower band on every page, not just the extra', async () => {
+    const quote = await serviceWith(bwBands).calculatePrice(bwSettings, 10, KIOSK);
+    expect(quote.pricePerPage).toBe(1);
+    expect(quote.totalAmount).toBe(10);
+    expect(quote.breakdown.tiers).toEqual([
+      { minUnits: 1, pricePerUnit: 2 },
+      { minUnits: 10, pricePerUnit: 1 },
+    ]);
+  });
+
+  it('counts units across copies: 5 pages x 2 copies reaches the 10-unit band', async () => {
+    const quote = await serviceWith(bwBands).calculatePrice({ ...bwSettings, copies: 2 }, 5, KIOSK);
+    expect(quote.totalPages).toBe(10);
+    expect(quote.pricePerPage).toBe(1);
+    expect(quote.totalAmount).toBe(10);
+  });
+
+  it('a double-sided job counts sheets, so 10 pages is 5 sheets and stays in the first band', async () => {
+    const doubleBands = [band('3', 1), band('2', 8)];
+    const quote = await serviceWith(doubleBands).calculatePrice(
+      { ...bwSettings, printSides: 'double' },
+      10,
+      KIOSK
+    );
+    expect(quote.physicalPages).toBe(5);
+    expect(quote.pricePerPage).toBe(3);
+    expect(quote.totalAmount).toBe(15);
+    expect(quote.breakdown.unit).toBe('sheet');
+  });
+
+  it('a double-sided job of 16 pages is 8 sheets and reaches the 8-sheet band', async () => {
+    const doubleBands = [band('3', 1), band('2', 8)];
+    const quote = await serviceWith(doubleBands).calculatePrice(
+      { ...bwSettings, printSides: 'double' },
+      16,
+      KIOSK
+    );
+    expect(quote.pricePerPage).toBe(2);
+    expect(quote.totalAmount).toBe(16);
+  });
+
+  it('a set that is not priced is refused as not offered', async () => {
+    await expect(serviceWith([]).calculatePrice(bwSettings, 5, KIOSK)).rejects.toMatchObject({
+      code: 'PRICE_NOT_AVAILABLE',
+    });
+  });
+});
+
+describe('price bands: saving', () => {
+  const ownedKiosk: Rule = ['SELECT 1 FROM kiosks', [{ '?column?': 1 }]];
+  const activeTypes: Rule = [
+    'SELECT code FROM paper_types',
+    (params: unknown[]) => (params[0] as string[]).map((code) => ({ code })),
+  ];
+
+  it('writes every band of a set with its start, under one effective time', async () => {
+    const db = scriptedDb([
+      activeTypes,
+      ownedKiosk,
+      ['INSERT INTO shop_price_rules', []],
+      ['INSERT INTO audit_logs', []],
+    ]);
+    const service = new PricingRuleService(db as never);
+
+    await service.setRates({
+      organizationId: ORG_A,
+      kioskId: null,
+      rates: [
+        { paperType: 'A4_PLAIN', colorMode: 'bw', pricePerPage: 2, minUnits: 1 },
+        { paperType: 'A4_PLAIN', colorMode: 'bw', pricePerPage: 1, minUnits: 10 },
+      ],
+      actor: { id: 'u1', scope: 'shop' },
+    });
+
+    const inserts = db.sqlFor('INSERT INTO shop_price_rules');
+    expect(inserts.map((i) => i.params[5])).toEqual([1, 10]);
+    expect(inserts.map((i) => i.params[6])).toEqual([2, 1]);
+  });
+
+  it('refuses a set whose first band does not start at 1, and writes nothing', async () => {
+    const db = scriptedDb([]);
+    const service = new PricingRuleService(db as never);
+
+    await expect(
+      service.setRates({
+        organizationId: ORG_A,
+        kioskId: null,
+        rates: [{ paperType: 'A4_PLAIN', colorMode: 'bw', pricePerPage: 1, minUnits: 10 }],
+        actor: { id: 'u1', scope: 'shop' },
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_PRICE' });
+    expect(db.query).not.toHaveBeenCalled();
+  });
+
+  it('refuses two bands that start at the same unit', async () => {
+    const db = scriptedDb([]);
+    const service = new PricingRuleService(db as never);
+
+    await expect(
+      service.setRates({
+        organizationId: ORG_A,
+        kioskId: null,
+        rates: [
+          { paperType: 'A4_PLAIN', colorMode: 'bw', pricePerPage: 2, minUnits: 1 },
+          { paperType: 'A4_PLAIN', colorMode: 'bw', pricePerPage: 1, minUnits: 1 },
+        ],
+        actor: { id: 'u1', scope: 'shop' },
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_PRICE' });
   });
 });

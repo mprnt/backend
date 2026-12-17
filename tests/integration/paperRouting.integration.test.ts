@@ -237,8 +237,12 @@ suiteFor()('paper types, loadouts and prices (real database)', () => {
         [org.rows[0].id, kioskId]
       );
 
-      expect(await pricing.resolveRate('A4_PLAIN', 'bw', kioskId)).toBe(3);
-      expect(await pricing.resolveRate('A4_PLAIN', 'bw', undefined)).toBe(2);
+      expect(await pricing.resolveTiers('A4_PLAIN', 'bw', kioskId)).toEqual([
+        { minUnits: 1, pricePerUnit: 3 },
+      ]);
+      expect(await pricing.resolveTiers('A4_PLAIN', 'bw', undefined)).toEqual([
+        { minUnits: 1, pricePerUnit: 2 },
+      ]);
     });
 
     it('refuses a configuration no printer at the kiosk can produce', async () => {

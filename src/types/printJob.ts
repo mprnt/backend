@@ -26,6 +26,12 @@ export interface PricingBreakdown {
   pagesPerCopy: number;
   /** Per page for single-sided, per physical sheet for double-sided. */
   pricePerPage: number;
+  /** What is charged per: a page, or a sheet when double-sided. */
+  unit?: 'page' | 'sheet';
+  /** Units charged across every copy, the figure the band was picked from. */
+  units?: number;
+  /** The band set the job was priced with, cheapest band first. */
+  tiers?: Array<{ minUnits: number; pricePerUnit: number }>;
   subtotal: number;
 }
 

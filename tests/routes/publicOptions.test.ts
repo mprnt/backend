@@ -36,8 +36,10 @@ describe('GET /public/options', () => {
       ['organizations o', [{ cash_enabled: true, cash_max_amount: '500' }]],
     ]);
     jest
-      .spyOn(pricingService, 'resolveRate')
-      .mockImplementation(async (_code, mode) => (mode === 'bw' ? 2 : null));
+      .spyOn(pricingService, 'resolveTiers')
+      .mockImplementation(async (_code, mode) =>
+        mode === 'bw' ? [{ minUnits: 1, pricePerUnit: 2 }] : null
+      );
 
     const res = await request(app).get(`${API}/public/options?kioskId=K1`);
 
@@ -55,6 +57,8 @@ describe('GET /public/options', () => {
           colorMode: 'bw',
           pricePerPage: 2,
           doublePricePerSheet: 2,
+          tiers: [{ minUnits: 1, pricePerUnit: 2 }],
+          doubleTiers: [{ minUnits: 1, pricePerUnit: 2 }],
           doubleSided: true,
           maxCopies: 10,
         },

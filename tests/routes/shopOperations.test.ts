@@ -107,16 +107,20 @@ describe('shop printers and prices', () => {
   it('a viewer can read the price grid but not change it', async () => {
     useScriptedDb([
       [
-        'FROM paper_types pt',
+        'FROM paper_types',
+        [{ code: 'A4_PLAIN', label: 'A4 plain', paper_size: 'a4', finish: 'plain' }],
+      ],
+      [
+        'FROM shop_price_rules',
         [
           {
+            kiosk_id: null,
             paper_type_code: 'A4_PLAIN',
-            label: 'A4 plain',
-            paper_size: 'a4',
-            finish: 'plain',
             color_mode: 'bw',
-            shop_price: '2',
-            kiosk_price: null,
+            print_sides: 'single',
+            min_units: 1,
+            price_per_page: '2',
+            effective_from: new Date('2026-01-01T00:00:00Z'),
           },
         ],
       ],
@@ -126,8 +130,9 @@ describe('shop printers and prices', () => {
     expect(read.status).toBe(200);
     expect(read.body.data[0]).toMatchObject({
       paperType: 'A4_PLAIN',
-      shopPrice: 2,
-      kioskPrice: null,
+      colorMode: 'bw',
+      shopTiers: [{ minUnits: 1, pricePerUnit: 2 }],
+      kioskTiers: [],
     });
 
     const write = await request(app)
@@ -140,20 +145,23 @@ describe('shop printers and prices', () => {
   it('a manager saves a rate grid in one batch and gets the grid back', async () => {
     const db = useScriptedDb([
       ['SELECT code FROM paper_types WHERE active', [{ code: 'A4_PLAIN' }, { code: 'A3_GLOSSY' }]],
-      ['DISTINCT ON', []],
       ['INSERT INTO shop_price_rules', []],
       ['INSERT INTO audit_logs', []],
       [
-        'FROM paper_types pt',
+        'FROM paper_types',
+        [{ code: 'A4_PLAIN', label: 'A4 plain', paper_size: 'a4', finish: 'plain' }],
+      ],
+      [
+        'FROM shop_price_rules',
         [
           {
+            kiosk_id: null,
             paper_type_code: 'A4_PLAIN',
-            label: 'A4 plain',
-            paper_size: 'a4',
-            finish: 'plain',
             color_mode: 'bw',
-            shop_price: '3',
-            kiosk_price: null,
+            print_sides: 'single',
+            min_units: 1,
+            price_per_page: '3',
+            effective_from: new Date('2026-01-01T00:00:00Z'),
           },
         ],
       ],

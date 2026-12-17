@@ -47,9 +47,9 @@ describe('KioskOfferService', () => {
       const db = scriptedDb([catalogue, printers]);
       // Every combination is priced except A4 glossy in colour.
       jest
-        .spyOn(pricingService, 'resolveRate')
+        .spyOn(pricingService, 'resolveTiers')
         .mockImplementation(async (code, mode) =>
-          code === 'A4_GLOSSY' && mode === 'color' ? null : 2
+          code === 'A4_GLOSSY' && mode === 'color' ? null : [{ minUnits: 1, pricePerUnit: 2 }]
         );
       const service = new KioskOfferService(db as never);
 
@@ -61,14 +61,22 @@ describe('KioskOfferService', () => {
         'A4_GLOSSY/bw',
       ]);
       const colour = offers.find((o) => o.paperType === 'A4_PLAIN' && o.colorMode === 'color');
-      expect(colour).toMatchObject({ doubleSided: true, maxCopies: 10, pricePerPage: 2 });
+      expect(colour).toMatchObject({
+        doubleSided: true,
+        maxCopies: 10,
+        pricePerPage: 2,
+        tiers: [{ minUnits: 1, pricePerUnit: 2 }],
+        doubleTiers: [{ minUnits: 1, pricePerUnit: 2 }],
+      });
       const glossy = offers.find((o) => o.paperType === 'A4_GLOSSY');
       expect(glossy).toMatchObject({ doubleSided: false, maxCopies: 10 });
     });
 
     it('offers nothing when no printer has any loadout', async () => {
       const db = scriptedDb([catalogue]);
-      jest.spyOn(pricingService, 'resolveRate').mockResolvedValue(2);
+      jest
+        .spyOn(pricingService, 'resolveTiers')
+        .mockResolvedValue([{ minUnits: 1, pricePerUnit: 2 }]);
       const service = new KioskOfferService(db as never);
 
       await expect(service.getOffers(KIOSK)).resolves.toEqual([]);
