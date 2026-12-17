@@ -13,6 +13,7 @@ interface SetPriceGridBody {
     paperType: string;
     colorMode: 'bw' | 'color';
     printSides?: 'single' | 'double';
+    minUnits?: number;
     pricePerPage: number;
   }>;
 }
@@ -82,6 +83,7 @@ export class ShopOperationsController {
         paperType: r.paperType,
         colorMode: r.colorMode,
         printSides: r.printSides ?? 'single',
+        minUnits: r.minUnits ?? 1,
         pricePerPage: r.pricePerPage,
       })),
       actor: this.actor(req),

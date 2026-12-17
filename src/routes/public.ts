@@ -56,13 +56,19 @@ router.get(
   asyncHandler(async (req: Request, res: Response) => {
     const code = typeof req.query.kioskId === 'string' ? req.query.kioskId : undefined;
     const kiosk = code ? await sessionService.getKioskByKioskId(code) : null;
-    const prices = await pricingService.resolvePrices(kiosk?.id);
+    // The flat rates are the A4 plain rules: the paper they have always applied to.
+    // They come from the same rules the shop sets; the legacy list is only a fallback.
+    const [prices, bw, colour] = await Promise.all([
+      pricingService.resolvePrices(kiosk?.id),
+      pricingService.resolveTiers('A4_PLAIN', 'bw', kiosk?.id),
+      pricingService.resolveTiers('A4_PLAIN', 'color', kiosk?.id),
+    ]);
 
     res.json({
       status: 'success',
       data: {
-        bwPerPage: prices.bwPerPage,
-        colorPerPage: prices.colorPerPage,
+        bwPerPage: bw ? bw[0].pricePerUnit : prices.bwPerPage,
+        colorPerPage: colour ? colour[0].pricePerUnit : prices.colorPerPage,
         minCharge: prices.minCharge,
         currency: 'INR',
       },

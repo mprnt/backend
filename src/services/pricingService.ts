@@ -4,6 +4,7 @@ import { PrintSettings, PrintSides, PricingResult } from '../types/printJob';
 import logger from '../utils/logger';
 import { requestedPaperTypeCode } from './paperTypes';
 import { MAX_COPIES_PER_JOB } from '../config/printLimits';
+import { PriceTier, pickScopeTiers, sortTiers, tierPriceFor } from './priceTiers';
 
 interface PriceListRow extends QueryResultRow {
   id: string;
@@ -125,33 +126,44 @@ export class PricingService {
   }
 
   /**
-   * Price for one paper type, colour and sides, at the most specific scope that has
-   * a rule for it: kiosk, then organisation, then platform. Single-sided rules are
-   * priced per page; double-sided rules per physical sheet.
+   * The band set for one paper type, colour and sides, at the most specific scope that
+   * has one: kiosk, then organisation, then platform. Bands are sorted from 1 upward.
    *
-   * A double-sided sheet with no double-sided rule at any scope is charged the
-   * single-sided rate, as it was before double-sided prices existed. A combination
-   * with no rule at all returns null, which means it is not offered.
+   * A double-sided sheet with no double-sided set at any scope is charged the
+   * single-sided bands, as it was before double-sided prices existed. A combination
+   * with no price at any scope returns null, which means it is not offered.
    */
-  async resolveRate(
+  async resolveTiers(
     paperTypeCode: string,
     colorMode: PrintSettings['colorMode'],
     kioskId?: string,
     printSides: PrintSides = 'single'
-  ): Promise<number | null> {
-    const exact = await this.rateAt(paperTypeCode, colorMode, printSides, kioskId);
-    if (exact !== null || printSides === 'single') return exact;
-    return this.rateAt(paperTypeCode, colorMode, 'single', kioskId);
+  ): Promise<PriceTier[] | null> {
+    const exact = await this.tiersAt(paperTypeCode, colorMode, printSides, kioskId);
+    if (exact.length > 0) return exact;
+    if (printSides === 'single') return null;
+    const single = await this.tiersAt(paperTypeCode, colorMode, 'single', kioskId);
+    return single.length > 0 ? single : null;
   }
 
-  private async rateAt(
+  private async tiersAt(
     paperTypeCode: string,
     colorMode: PrintSettings['colorMode'],
     printSides: PrintSides,
     kioskId?: string
-  ): Promise<number | null> {
-    const result = await this.database.query<{ price_per_page: string | number }>(
-      `SELECT spr.price_per_page
+  ): Promise<PriceTier[]> {
+    const result = await this.database.query<{
+      scope: 'kiosk' | 'organization' | 'platform';
+      effective_from: Date;
+      min_units: number;
+      price_per_page: string | number;
+    }>(
+      `SELECT CASE
+                WHEN spr.kiosk_id IS NOT NULL        THEN 'kiosk'
+                WHEN spr.organization_id IS NOT NULL THEN 'organization'
+                ELSE 'platform'
+              END AS scope,
+              spr.effective_from, spr.min_units, spr.price_per_page
          FROM shop_price_rules spr
          LEFT JOIN kiosks k ON k.id = $3
         WHERE spr.paper_type_code = $1
@@ -162,16 +174,19 @@ export class PricingService {
                spr.kiosk_id = $3
             OR (spr.kiosk_id IS NULL AND spr.organization_id = k.organization_id)
             OR (spr.kiosk_id IS NULL AND spr.organization_id IS NULL)
-          )
-        ORDER BY (spr.kiosk_id IS NOT NULL) DESC,
-                 (spr.organization_id IS NOT NULL) DESC,
-                 spr.effective_from DESC
-        LIMIT 1`,
+          )`,
       [paperTypeCode, colorMode, kioskId ?? null, printSides]
     );
 
-    if (result.rows.length === 0) return null;
-    return Number(result.rows[0].price_per_page);
+    return pickScopeTiers(
+      result.rows.map((r) => ({
+        scope: r.scope,
+        groupKey: r.scope,
+        effectiveFrom: r.effective_from,
+        minUnits: Number(r.min_units),
+        pricePerUnit: Number(r.price_per_page),
+      }))
+    );
   }
 
   /**
@@ -205,17 +220,14 @@ export class PricingService {
       // Rates come from the database so the dashboard can change them without
       // a deploy. The caller snapshots the result onto the job, so a later price
       // change never alters what this customer was quoted.
-      // The price depends on paper type and colour. A combination with no rule
-      // at any scope is not offered, so it is refused rather than priced.
       const paperTypeCode = requestedPaperTypeCode(settings);
-      // A double-sided rate is per sheet, so the sheet count below is multiplied by it.
-      const pricePerPage = await this.resolveRate(
+      const tiers = await this.resolveTiers(
         paperTypeCode,
         settings.colorMode,
         kioskId,
         settings.printSides
       );
-      if (pricePerPage === null) {
+      if (tiers === null) {
         throw new AppError(
           `Price not set for ${paperTypeCode} ${settings.colorMode === 'color' ? 'colour' : 'black and white'}`,
           400,
@@ -225,8 +237,12 @@ export class PricingService {
 
       const prices = await this.resolvePrices(kioskId);
 
-      // Calculate total pages to charge for (physical pages * copies)
-      const totalPages = physicalPages * settings.copies;
+      // The unit the shop charges for: a page, or a physical sheet when double-sided, counted
+      // across every copy. The job's total units pick the band, and that band's price applies
+      // to every unit of the job (cliff pricing).
+      const units = physicalPages * settings.copies;
+      const pricePerPage = tierPriceFor(tiers, units);
+      const totalPages = units;
 
       // Calculate total amount
       const totalAmount = Math.max(totalPages * pricePerPage, prices.minCharge);
@@ -237,7 +253,10 @@ export class PricingService {
         printSides: settings.printSides,
         copies: settings.copies,
         pagesPerCopy: physicalPages,
+        unit: settings.printSides === 'double' ? ('sheet' as const) : ('page' as const),
+        units,
         pricePerPage,
+        tiers: sortTiers(tiers),
         subtotal: totalAmount,
       };
 
@@ -391,7 +410,8 @@ export class PricingService {
       source: prices.source,
       notes: [
         'Double-sided printing: Physical pages = Math.ceil(logical pages / 2)',
-        'Total cost = (physical pages × copies) × price per page',
+        'Units = (physical pages × copies): a page, or a sheet when double-sided. The band the job reaches prices every unit.',
+        'Total cost = units × price per unit for that band',
         `Maximum ${MAX_COPIES_PER_JOB} copies per job`,
       ],
     };

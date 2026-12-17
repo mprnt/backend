@@ -18,6 +18,12 @@ export class PlatformShopsController {
     res.json({ status: 'success', data: shops });
   }
 
+  /** Every rate in force, for every partner and the MPRNT default. Read only. */
+  async currentRates(_req: Request, res: Response): Promise<void> {
+    const rates = await platformShopService.currentRates();
+    res.json({ status: 'success', data: rates });
+  }
+
   async shopOverview(req: Request, res: Response): Promise<void> {
     const overview = await platformShopService.shopOverview(req.params.organizationId);
     res.json({ status: 'success', data: overview });

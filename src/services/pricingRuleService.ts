@@ -2,21 +2,22 @@ import { Database, db } from '../config/database';
 import { AppError } from '../utils/errors';
 import type { PoolClient } from 'pg';
 import { auditService, ActorScope } from './auditService';
+import { PriceTier, latestTierSets, sortTiers, validateTierSet } from './priceTiers';
 
-/** Sanity ceiling per page. Anything above is almost certainly a typing error. */
-const MAX_PRICE_PER_PAGE = 1000;
-
+/** One band of one rate: from `minUnits` units, each unit costs `pricePerPage`. */
 export interface PriceRate {
   paperType: string;
   colorMode: 'bw' | 'color';
-  /** Defaults to single-sided. A double-sided rate is per physical sheet. */
+  /** Defaults to single-sided. A double-sided unit is a physical sheet. */
   printSides?: 'single' | 'double';
+  /** The band this row starts at. Defaults to 1. */
+  minUnits?: number;
   pricePerPage: number;
 }
 
 export interface SetPriceRulesParams {
   organizationId: string;
-  /** Null sets the shop-wide price; a kiosk id sets an override for that point. */
+  /** Null sets the shop-wide prices; a kiosk id sets an override for that point. */
   kioskId?: string | null;
   rates: PriceRate[];
   actor: { id: string | null; scope: ActorScope };
@@ -24,62 +25,103 @@ export interface SetPriceRulesParams {
   userAgent?: string;
 }
 
+/** One price as it is in force now: a band of one paper type, colour and sides. */
+export interface CurrentRate {
+  paperType: string;
+  colorMode: 'bw' | 'color';
+  printSides: 'single' | 'double';
+  minUnits: number;
+  pricePerPage: number;
+}
+
+/**
+ * One paper type in one colour mode, with every band the shop has set for it.
+ * An empty list means nothing is set at that level.
+ */
 export interface PriceGridRow {
   paperType: string;
   label: string;
   paperSize: string;
   finish: string;
   colorMode: 'bw' | 'color';
-  /** Shop-wide single-sided rule in force, or null. */
-  shopPrice: number | null;
-  /** Kiosk single-sided override in force, or null. Only set when a kiosk was asked for. */
-  kioskPrice: number | null;
-  /** Shop-wide double-sided price per sheet, or null (the single-sided price then applies). */
-  shopDoublePrice: number | null;
-  /** Kiosk double-sided price per sheet override, or null. */
-  kioskDoublePrice: number | null;
+  /** Shop-wide single-sided bands, cheapest first. */
+  shopTiers: PriceTier[];
+  /** This QR point's single-sided bands, or empty when it uses the shop-wide bands. */
+  kioskTiers: PriceTier[];
+  /** Shop-wide double-sided bands (per sheet), or empty. */
+  shopDoubleTiers: PriceTier[];
+  /** This QR point's double-sided bands (per sheet), or empty. */
+  kioskDoubleTiers: PriceTier[];
 }
 
-interface GridRow {
+interface StoredRateRow {
+  kiosk_id: string | null;
   paper_type_code: string;
+  color_mode: 'bw' | 'color';
+  print_sides: 'single' | 'double';
+  min_units: number;
+  price_per_page: string | number;
+  effective_from: Date;
+}
+
+interface GridPaperRow {
+  code: string;
   label: string;
   paper_size: string;
   finish: string;
-  color_mode: 'bw' | 'color';
-  shop_price: string | number | null;
-  kiosk_price: string | number | null;
-  shop_double_price: string | number | null;
-  kiosk_double_price: string | number | null;
 }
 
+const groupKeyOf = (kioskId: string | null, paper: string, colour: string, sides: string): string =>
+  `${kioskId ?? 'shop'}|${paper}|${colour}|${sides}`;
+
 /**
- * Shop price rules per paper type and colour. Rows are append-only: a change
- * inserts rows effective now, so a quote already shown cannot move, and the
- * audit trail keeps the old prices.
+ * Shop price rules per paper type, colour and sides. A set of bands is saved as a
+ * whole: every change inserts new rows effective now, so a quote already shown cannot
+ * move, and the audit trail keeps the old bands.
  */
 export class PricingRuleService {
   constructor(private database: Database = db) {}
 
   /**
-   * Write a set of rates in one transaction, with one audit row describing the
-   * whole change. Every paper type must be active, and a kiosk must belong to
+   * Write the band sets named in one transaction, with one audit row describing the whole
+   * change. A set replaces the set in force for its paper type, colour and sides; sets not
+   * named are left as they are. Every paper type must be active and a kiosk must belong to
    * the shop. Any refusal writes nothing.
    */
   async setRates(params: SetPriceRulesParams): Promise<void> {
     if (params.rates.length === 0) {
       throw new AppError('No rates to save', 400, 'NO_RATES');
     }
+
+    const groups = new Map<
+      string,
+      {
+        paperType: string;
+        colorMode: 'bw' | 'color';
+        printSides: 'single' | 'double';
+        tiers: PriceTier[];
+      }
+    >();
     for (const rate of params.rates) {
-      if (!Number.isFinite(rate.pricePerPage) || rate.pricePerPage < 0) {
-        throw new AppError('Price per page must be zero or more', 400, 'INVALID_PRICE');
+      const sides = rate.printSides ?? 'single';
+      const key = groupKeyOf(null, rate.paperType, rate.colorMode, sides);
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          paperType: rate.paperType,
+          colorMode: rate.colorMode,
+          printSides: sides,
+          tiers: [],
+        };
+        groups.set(key, group);
       }
-      if (rate.pricePerPage > MAX_PRICE_PER_PAGE) {
-        throw new AppError(
-          `Price per page cannot exceed ${MAX_PRICE_PER_PAGE}`,
-          400,
-          'INVALID_PRICE'
-        );
-      }
+      group.tiers.push({ minUnits: rate.minUnits ?? 1, pricePerUnit: rate.pricePerPage });
+    }
+    for (const group of groups.values()) {
+      validateTierSet(
+        group.tiers,
+        `${group.paperType} ${group.colorMode === 'bw' ? 'black and white' : 'colour'}, ${group.printSides === 'double' ? 'two sides' : 'one side'}`
+      );
     }
 
     const client = await this.database.getClient();
@@ -114,21 +156,25 @@ export class PricingRuleService {
 
       const before = await this.currentRates(client, params.organizationId, params.kioskId ?? null);
 
-      for (const rate of params.rates) {
-        await client.query(
-          `INSERT INTO shop_price_rules
-             (organization_id, kiosk_id, paper_type_code, color_mode, print_sides, price_per_page, effective_from, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7)`,
-          [
-            params.organizationId,
-            params.kioskId ?? null,
-            rate.paperType,
-            rate.colorMode,
-            rate.printSides ?? 'single',
-            rate.pricePerPage,
-            params.actor.id,
-          ]
-        );
+      for (const group of groups.values()) {
+        for (const tier of sortTiers(group.tiers)) {
+          await client.query(
+            `INSERT INTO shop_price_rules
+               (organization_id, kiosk_id, paper_type_code, color_mode, print_sides, min_units,
+                price_per_page, effective_from, created_by)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), $8)`,
+            [
+              params.organizationId,
+              params.kioskId ?? null,
+              group.paperType,
+              group.colorMode,
+              group.printSides,
+              tier.minUnits,
+              tier.pricePerUnit,
+              params.actor.id,
+            ]
+          );
+        }
       }
 
       await auditService.record(
@@ -141,12 +187,15 @@ export class PricingRuleService {
           resourceId: params.kioskId ?? params.organizationId,
           details: {
             before,
-            after: params.rates.map((r) => ({
-              paperType: r.paperType,
-              colorMode: r.colorMode,
-              printSides: r.printSides ?? 'single',
-              pricePerPage: r.pricePerPage,
-            })),
+            after: [...groups.values()].flatMap((g) =>
+              sortTiers(g.tiers).map((t) => ({
+                paperType: g.paperType,
+                colorMode: g.colorMode,
+                printSides: g.printSides,
+                minUnits: t.minUnits,
+                pricePerPage: t.pricePerUnit,
+              }))
+            ),
           },
           ipAddress: params.ipAddress,
           userAgent: params.userAgent,
@@ -164,8 +213,9 @@ export class PricingRuleService {
   }
 
   /**
-   * The grid a shop edits: every active paper type in each colour mode, with the
-   * shop-wide rule and, when a kiosk is named, that kiosk's override.
+   * The grid a shop edits: every active paper type in each colour mode, with the bands it
+   * has set shop-wide and, when a kiosk is named, that kiosk's own bands. Nothing is filled
+   * in for the shop: a level with no bands is returned empty.
    */
   async getGrid(organizationId: string, kioskId: string | null): Promise<PriceGridRow[]> {
     if (kioskId) {
@@ -178,73 +228,86 @@ export class PricingRuleService {
       }
     }
 
-    const result = await this.database.query<GridRow>(
-      `SELECT pt.code AS paper_type_code, pt.label, pt.paper_size, pt.finish,
-              m.color_mode,
-              (SELECT spr.price_per_page FROM shop_price_rules spr
-                WHERE spr.organization_id = $1 AND spr.kiosk_id IS NULL
-                  AND spr.paper_type_code = pt.code AND spr.color_mode = m.color_mode
-                  AND spr.print_sides = 'single' AND spr.effective_from <= NOW()
-                ORDER BY spr.effective_from DESC LIMIT 1) AS shop_price,
-              (SELECT spr.price_per_page FROM shop_price_rules spr
-                WHERE $2::uuid IS NOT NULL AND spr.kiosk_id = $2::uuid
-                  AND spr.paper_type_code = pt.code AND spr.color_mode = m.color_mode
-                  AND spr.print_sides = 'single' AND spr.effective_from <= NOW()
-                ORDER BY spr.effective_from DESC LIMIT 1) AS kiosk_price,
-              (SELECT spr.price_per_page FROM shop_price_rules spr
-                WHERE spr.organization_id = $1 AND spr.kiosk_id IS NULL
-                  AND spr.paper_type_code = pt.code AND spr.color_mode = m.color_mode
-                  AND spr.print_sides = 'double' AND spr.effective_from <= NOW()
-                ORDER BY spr.effective_from DESC LIMIT 1) AS shop_double_price,
-              (SELECT spr.price_per_page FROM shop_price_rules spr
-                WHERE $2::uuid IS NOT NULL AND spr.kiosk_id = $2::uuid
-                  AND spr.paper_type_code = pt.code AND spr.color_mode = m.color_mode
-                  AND spr.print_sides = 'double' AND spr.effective_from <= NOW()
-                ORDER BY spr.effective_from DESC LIMIT 1) AS kiosk_double_price
-         FROM paper_types pt
-         CROSS JOIN (VALUES ('bw'), ('color')) AS m(color_mode)
-        WHERE pt.active
-        ORDER BY pt.sort_order, m.color_mode`,
+    const papers = await this.database.query<GridPaperRow>(
+      `SELECT code, label, paper_size, finish FROM paper_types WHERE active ORDER BY sort_order`
+    );
+    const stored = await this.database.query<StoredRateRow>(
+      `SELECT kiosk_id, paper_type_code, color_mode, print_sides, min_units, price_per_page, effective_from
+         FROM shop_price_rules
+        WHERE organization_id = $1
+          AND (kiosk_id IS NULL OR kiosk_id = $2::uuid)
+          AND effective_from <= NOW()`,
       [organizationId, kioskId]
     );
 
-    return result.rows.map((r) => ({
-      paperType: r.paper_type_code,
-      label: r.label,
-      paperSize: r.paper_size,
-      finish: r.finish,
-      colorMode: r.color_mode,
-      shopPrice: r.shop_price === null ? null : Number(r.shop_price),
-      kioskPrice: r.kiosk_price === null ? null : Number(r.kiosk_price),
-      shopDoublePrice: r.shop_double_price === null ? null : Number(r.shop_double_price),
-      kioskDoublePrice: r.kiosk_double_price === null ? null : Number(r.kiosk_double_price),
-    }));
+    const current = latestTierSets(
+      stored.rows.map((r) => ({
+        ...r,
+        groupKey: groupKeyOf(r.kiosk_id, r.paper_type_code, r.color_mode, r.print_sides),
+        effectiveFrom: r.effective_from,
+      }))
+    );
+
+    const bandsFor = (
+      paper: string,
+      colour: string,
+      sides: string,
+      kiosk: string | null
+    ): PriceTier[] =>
+      sortTiers(
+        current
+          .filter(
+            (r) =>
+              r.paper_type_code === paper &&
+              r.color_mode === colour &&
+              r.print_sides === sides &&
+              (r.kiosk_id ?? null) === kiosk
+          )
+          .map((r) => ({ minUnits: Number(r.min_units), pricePerUnit: Number(r.price_per_page) }))
+      );
+
+    const rows: PriceGridRow[] = [];
+    for (const paper of papers.rows) {
+      for (const colorMode of ['bw', 'color'] as const) {
+        rows.push({
+          paperType: paper.code,
+          label: paper.label,
+          paperSize: paper.paper_size,
+          finish: paper.finish,
+          colorMode,
+          shopTiers: bandsFor(paper.code, colorMode, 'single', null),
+          kioskTiers: kioskId ? bandsFor(paper.code, colorMode, 'single', kioskId) : [],
+          shopDoubleTiers: bandsFor(paper.code, colorMode, 'double', null),
+          kioskDoubleTiers: kioskId ? bandsFor(paper.code, colorMode, 'double', kioskId) : [],
+        });
+      }
+    }
+    return rows;
   }
 
+  /** Every band in force at one level (shop-wide or one kiosk), for the audit trail. */
   private async currentRates(
     client: Pick<PoolClient, 'query'>,
     organizationId: string,
     kioskId: string | null
-  ): Promise<
-    Array<{ paperType: string; colorMode: string; printSides: string; pricePerPage: number }>
-  > {
-    const result = await client.query<{
-      paper_type_code: string;
-      color_mode: string;
-      print_sides: string;
-      price_per_page: string | number;
-    }>(
-      `SELECT DISTINCT ON (paper_type_code, color_mode, print_sides)
-              paper_type_code, color_mode, print_sides, price_per_page
+  ): Promise<CurrentRate[]> {
+    const result = await client.query<StoredRateRow>(
+      `SELECT kiosk_id, paper_type_code, color_mode, print_sides, min_units, price_per_page, effective_from
          FROM shop_price_rules
-        WHERE organization_id = $1 AND kiosk_id IS NOT DISTINCT FROM $2 AND effective_from <= NOW()
-        ORDER BY paper_type_code, color_mode, print_sides, effective_from DESC`,
+        WHERE organization_id = $1 AND kiosk_id IS NOT DISTINCT FROM $2 AND effective_from <= NOW()`,
       [organizationId, kioskId]
     );
-    return result.rows.map((r) => ({
+    return latestTierSets(
+      result.rows.map((r) => ({
+        ...r,
+        groupKey: groupKeyOf(r.kiosk_id, r.paper_type_code, r.color_mode, r.print_sides),
+        effectiveFrom: r.effective_from,
+      }))
+    ).map((r) => ({
       paperType: r.paper_type_code,
       colorMode: r.color_mode,
       printSides: r.print_sides,
+      minUnits: Number(r.min_units),
       pricePerPage: Number(r.price_per_page),
     }));
   }

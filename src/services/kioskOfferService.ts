@@ -5,6 +5,7 @@ import type { PrintSettings } from '../types/printJob';
 import { PricingService, pricingService } from './pricingService';
 import { requestedPaperTypeCode } from './paperTypes';
 import { MAX_COPIES_PER_JOB } from '../config/printLimits';
+import { PriceTier } from './priceTiers';
 
 /** One printable choice at a kiosk: a paper type in one colour mode, priced. */
 export interface KioskOffer {
@@ -13,10 +14,14 @@ export interface KioskOffer {
   paperSize: string;
   finish: string;
   colorMode: 'bw' | 'color';
-  /** Single-sided price per page. */
+  /** Single-sided price per page at the first band (from 1). Kept for older clients. */
   pricePerPage: number;
-  /** Price per physical sheet when a printer here can print double-sided, else null. */
+  /** Price per physical sheet at the first band, when a printer here can print double-sided. */
   doublePricePerSheet: number | null;
+  /** Single-sided bands, cheapest first. A job is priced at the band it reaches. */
+  tiers: PriceTier[];
+  /** Double-sided bands per physical sheet, or null when no printer here can print two sides. */
+  doubleTiers: PriceTier[] | null;
   doubleSided: boolean;
   maxCopies: number;
 }
@@ -54,7 +59,7 @@ const CAPABLE_PRINTERS_SQL = `
 export class KioskOfferService {
   constructor(
     private database: Database = db,
-    private pricing: Pick<PricingService, 'resolveRate'> = pricingService
+    private pricing: Pick<PricingService, 'resolveTiers'> = pricingService
   ) {}
 
   async getOffers(kioskUuid: string): Promise<KioskOffer[]> {
@@ -74,12 +79,12 @@ export class KioskOfferService {
         );
         if (able.length === 0) continue;
 
-        const pricePerPage = await this.pricing.resolveRate(type.code, colorMode, kioskUuid);
-        if (pricePerPage === null) continue;
+        const tiers = await this.pricing.resolveTiers(type.code, colorMode, kioskUuid);
+        if (tiers === null) continue;
 
         const doubleSided = able.some((p) => p.supports_double_sided);
-        const doublePricePerSheet = doubleSided
-          ? await this.pricing.resolveRate(type.code, colorMode, kioskUuid, 'double')
+        const doubleTiers = doubleSided
+          ? await this.pricing.resolveTiers(type.code, colorMode, kioskUuid, 'double')
           : null;
 
         offers.push({
@@ -88,8 +93,10 @@ export class KioskOfferService {
           paperSize: type.paper_size,
           finish: type.finish,
           colorMode,
-          pricePerPage,
-          doublePricePerSheet,
+          pricePerPage: tiers[0].pricePerUnit,
+          doublePricePerSheet: doubleTiers ? doubleTiers[0].pricePerUnit : null,
+          tiers,
+          doubleTiers,
           doubleSided,
           maxCopies: Math.min(MAX_COPIES_PER_JOB, Math.max(...able.map((p) => p.max_copies))),
         });

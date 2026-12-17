@@ -406,6 +406,12 @@ router.get(
   h(platformShopsController.listShops.bind(platformShopsController))
 );
 router.get(
+  '/platform/prices',
+  requireSuperAdmin,
+  requirePermission(PERMISSIONS.ORGS_READ),
+  h(platformShopsController.currentRates.bind(platformShopsController))
+);
+router.get(
   '/platform/shops/:organizationId/overview',
   requireSuperAdmin,
   requirePermission(PERMISSIONS.ORGS_READ),

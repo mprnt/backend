@@ -1,4 +1,5 @@
 import { Database, db } from '../config/database';
+import { latestTierSets } from './priceTiers';
 import { AppError } from '../utils/errors';
 import { PrinterLoadoutService, ShopPrinter } from './printerLoadoutService';
 import { SubscriptionService, subscriptionService, SubscriptionView } from './subscriptionService';
@@ -24,6 +25,11 @@ export interface PlatformShopPrinter extends ShopPrinter {
   loadouts: PlatformShopLoadout[];
 }
 
+/** One rate in force: for a partner (organizationId set) or the MPRNT default (null). */
+export interface PlatformRate extends PlatformShopPrice {
+  organizationId: string | null;
+}
+
 export interface PlatformShopPrice {
   kioskId: string | null;
   paperTypeCode: string;
@@ -31,6 +37,8 @@ export interface PlatformShopPrice {
   colorMode: 'bw' | 'color';
   /** single: price per page. double: price per physical sheet. */
   printSides: 'single' | 'double';
+  /** The band this price starts at. The first band is 1. */
+  minUnits: number;
   pricePerPage: number;
   effectiveFrom: Date;
 }
@@ -56,7 +64,12 @@ interface SummaryRow {
   last_activity_at: Date | null;
 }
 
+interface RateRow extends PriceRow {
+  organization_id: string | null;
+}
+
 interface PriceRow {
+  min_units: number;
   kiosk_id: string | null;
   paper_type_code: string;
   paper_type_label: string;
@@ -85,6 +98,40 @@ export class PlatformShopService {
     private subscriptions: Pick<SubscriptionService, 'read'> = subscriptionService
   ) {
     this.loadouts = new PrinterLoadoutService(database);
+  }
+
+  /**
+   * The rates in force for every partner, and the MPRNT default (organizationId null).
+   * Same source as the shop's own price grid: shop_price_rules, latest row per scope,
+   * paper type, colour and sides. Scheduled rows are left out.
+   */
+  async currentRates(): Promise<PlatformRate[]> {
+    const result = await this.database.query<RateRow>(
+      `SELECT r.organization_id, r.kiosk_id, r.paper_type_code, pt.label AS paper_type_label,
+              r.color_mode, r.print_sides, r.min_units, r.price_per_page, r.effective_from
+         FROM shop_price_rules r
+         JOIN paper_types pt ON pt.code = r.paper_type_code
+        WHERE r.effective_from <= NOW()
+        ORDER BY r.organization_id NULLS FIRST, r.kiosk_id NULLS FIRST, r.paper_type_code,
+                 r.color_mode, r.print_sides, r.min_units`
+    );
+    return latestTierSets(
+      result.rows.map((r) => ({
+        ...r,
+        groupKey: `${r.organization_id ?? 'platform'}|${r.kiosk_id ?? 'shop'}|${r.paper_type_code}|${r.color_mode}|${r.print_sides}`,
+        effectiveFrom: r.effective_from,
+      }))
+    ).map((r) => ({
+      organizationId: r.organization_id,
+      kioskId: r.kiosk_id,
+      paperTypeCode: r.paper_type_code,
+      paperTypeLabel: r.paper_type_label,
+      colorMode: r.color_mode,
+      printSides: r.print_sides,
+      minUnits: Number(r.min_units),
+      pricePerPage: parseFloat(r.price_per_page),
+      effectiveFrom: r.effective_from,
+    }));
   }
 
   async listShops(): Promise<PlatformShopSummary[]> {
@@ -145,24 +192,33 @@ export class PlatformShopService {
       byPrinter.set(l.printer_id, list);
     }
 
-    const current = await this.database.query<PriceRow>(
-      `SELECT DISTINCT ON (r.kiosk_id, r.paper_type_code, r.color_mode, r.print_sides)
-              r.kiosk_id, r.paper_type_code, pt.label AS paper_type_label, r.color_mode,
-              r.print_sides, r.price_per_page, r.effective_from
+    // Every band in force: a price set is several rows, so no DISTINCT ON here.
+    const currentRows = await this.database.query<PriceRow>(
+      `SELECT r.kiosk_id, r.paper_type_code, pt.label AS paper_type_label, r.color_mode,
+              r.print_sides, r.min_units, r.price_per_page, r.effective_from
          FROM shop_price_rules r
          JOIN paper_types pt ON pt.code = r.paper_type_code
         WHERE r.organization_id = $1 AND r.effective_from <= NOW()
-        ORDER BY r.kiosk_id, r.paper_type_code, r.color_mode, r.print_sides, r.effective_from DESC, r.created_at DESC`,
+        ORDER BY r.kiosk_id NULLS FIRST, r.paper_type_code, r.color_mode, r.print_sides, r.min_units`,
       [organizationId]
     );
+    const current = {
+      rows: latestTierSets(
+        currentRows.rows.map((r) => ({
+          ...r,
+          groupKey: `${r.kiosk_id ?? 'shop'}|${r.paper_type_code}|${r.color_mode}|${r.print_sides}`,
+          effectiveFrom: r.effective_from,
+        }))
+      ),
+    };
 
     const scheduled = await this.database.query<PriceRow>(
       `SELECT r.kiosk_id, r.paper_type_code, pt.label AS paper_type_label, r.color_mode,
-              r.print_sides, r.price_per_page, r.effective_from
+              r.print_sides, r.min_units, r.price_per_page, r.effective_from
          FROM shop_price_rules r
          JOIN paper_types pt ON pt.code = r.paper_type_code
         WHERE r.organization_id = $1 AND r.effective_from > NOW()
-        ORDER BY r.effective_from, r.kiosk_id NULLS FIRST, r.paper_type_code, r.color_mode, r.print_sides`,
+        ORDER BY r.effective_from, r.kiosk_id NULLS FIRST, r.paper_type_code, r.color_mode, r.print_sides, r.min_units`,
       [organizationId]
     );
 
@@ -172,6 +228,7 @@ export class PlatformShopService {
       paperTypeLabel: r.paper_type_label,
       colorMode: r.color_mode,
       printSides: r.print_sides,
+      minUnits: Number(r.min_units),
       pricePerPage: parseFloat(r.price_per_page),
       effectiveFrom: r.effective_from,
     });
